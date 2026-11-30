@@ -9,6 +9,7 @@ import io
 import itertools
 import re
 import base64
+import random
 from datetime import datetime
 from github import Github, GithubException
 
@@ -220,7 +221,6 @@ def load_cards_config():
     if os.path.exists(CARDS_CONFIG_FILE):
         try:
             df = pd.read_excel(CARDS_CONFIG_FILE)
-            # Migration douce si une ancienne version utilisait "Carte"
             if "Génération" not in df.columns and "Carte" in df.columns:
                 df["Génération"] = df["Carte"].apply(get_card_generation)
                 df = df.groupby("Génération", as_index=False).first()
@@ -661,6 +661,81 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
 
     return card_img
 
+def render_card_selector_ui(prefix_key, available_cards_list, generations_map):
+    """Composant réutilisable permettant de choisir manuellement ou aléatoirement (par génération) les cartes."""
+    mode = st.radio(
+        "Mode de sélection des cartes :",
+        ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"],
+        key=f"{prefix_key}_mode_select"
+    )
+    rand_state_key = f"{prefix_key}_random_cards"
+
+    if mode == "Manuel (Équipe par Équipe)":
+        mc_t1 = st.selectbox(
+            "Carte Équipe 1 :",
+            options=available_cards_list,
+            format_func=lambda p: os.path.basename(p),
+            key=f"{prefix_key}_sel_t1_card"
+        )
+        mc_t2 = st.selectbox(
+            "Carte Équipe 2 :",
+            options=available_cards_list,
+            format_func=lambda p: os.path.basename(p),
+            key=f"{prefix_key}_sel_t2_card"
+        )
+        mc_joker = st.selectbox(
+            "Carte Jokers :",
+            options=available_cards_list,
+            format_func=lambda p: os.path.basename(p),
+            key=f"{prefix_key}_sel_joker_card"
+        )
+        return {'t1': mc_t1, 't2': mc_t2, 'joker': mc_joker}
+
+    selected_gen = st.selectbox(
+        "Série homogène / Génération :",
+        options=list(generations_map.keys()),
+        key=f"{prefix_key}_sel_gen"
+    )
+    g_cards = generations_map[selected_gen]
+
+    if rand_state_key not in st.session_state or st.session_state.get(f"{prefix_key}_last_gen") != selected_gen:
+        st.session_state[f"{prefix_key}_last_gen"] = selected_gen
+        st.session_state[rand_state_key] = {
+            't1': random.choice(g_cards),
+            't2': random.choice(g_cards),
+            'joker': random.choice(g_cards)
+        }
+
+    if st.button("🎲 Tirer un nouveau pack aléatoire", key=f"{prefix_key}_btn_rnd_gen"):
+        st.session_state[rand_state_key] = {
+            't1': random.choice(g_cards),
+            't2': random.choice(g_cards),
+            'joker': random.choice(g_cards)
+        }
+        st.rerun()
+
+    return st.session_state[rand_state_key]
+
+def render_cards_preview_row(cards_dict, preview_player_name, font_path):
+    """Affiche côte à côte l'aperçu des cartes Équipe 1, Équipe 2 et Jokers."""
+    prev_cols = st.columns(3)
+    cards_meta = [
+        ("🔵 Équipe 1", cards_dict.get('t1', 'card_blue.png')),
+        ("🔴 Équipe 2", cards_dict.get('t2', 'card_red.png')),
+        ("🃏 Jokers", cards_dict.get('joker', 'card_yellow.png'))
+    ]
+    for idx_p, (c_label, c_path) in enumerate(cards_meta):
+        with prev_cols[idx_p]:
+            st.caption(f"**{c_label}** ({os.path.basename(c_path)})")
+            if os.path.exists(c_path):
+                img_prev = create_player_card(c_path, preview_player_name, is_custom_fut=False, override_font_path=font_path)
+                if img_prev:
+                    st.image(img_prev, width=165)
+                else:
+                    st.warning("Erreur rendu")
+            else:
+                st.info("Introuvable")
+
 def draw_combined_field(t1, t2, override_cards=None):
     fig, ax = plt.subplots(figsize=(10, 6.5))
     fig.patch.set_facecolor('#226343')
@@ -999,44 +1074,27 @@ with tab1:
         j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
 
     st.write("---")
-    st.subheader("4. Cartes pour ce Match")
+    st.subheader("4. Cartes pour ce Match & Aperçu avant génération")
     main_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="main_use_default_cards_chk")
     
-    main_override_cards = None
+    available_cards_list = get_available_cards_list()
+    generations_map_main = get_cards_grouped_by_generation()
+
     if not main_use_default_cards:
-        available_cards_list = get_available_cards_list()
-        main_card_mode = st.radio("Mode de sélection des cartes :", ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"], key="main_card_mode_select")
-        
-        if main_card_mode == "Manuel (Équipe par Équipe)":
-            mc_t1 = st.selectbox("Carte Équipe 1 :", options=available_cards_list, key="match_sel_t1_card")
-            mc_t2 = st.selectbox("Carte Équipe 2 :", options=available_cards_list, key="match_sel_t2_card")
-            mc_joker = st.selectbox("Carte Jokers :", options=available_cards_list, key="match_sel_joker_card")
-            main_override_cards = {'t1': mc_t1, 't2': mc_t2, 'joker': mc_joker}
-        else:
-            generations = get_cards_grouped_by_generation()
-            selected_gen_main = st.selectbox("Série homogène / Génération :", options=list(generations.keys()), key="main_sel_gen")
-            
-            if 'main_random_override' not in st.session_state:
-                import random
-                g_cards = generations[selected_gen_main]
-                st.session_state['main_random_override'] = {'t1': random.choice(g_cards), 't2': random.choice(g_cards), 'joker': random.choice(g_cards)}
-            
-            if st.button("🎲 Tirer un nouveau pack aléatoire", key="main_btn_rnd_gen"):
-                import random
-                g_cards = generations[selected_gen_main]
-                st.session_state['main_random_override'] = {
-                    't1': random.choice(g_cards),
-                    't2': random.choice(g_cards),
-                    'joker': random.choice(g_cards)
-                }
-                st.rerun()
-            main_override_cards = st.session_state.get('main_random_override', None)
+        main_override_cards = render_card_selector_ui("main_match", available_cards_list, generations_map_main)
     else:
         main_override_cards = {
             't1': st.session_state.get('global_card_t1', 'card_blue.png'),
             't2': st.session_state.get('global_card_t2', 'card_red.png'),
             'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
         }
+
+    # Aperçu des cartes avant génération de la convocation / équipes
+    preview_candidates = [n for n in all_match_names if get_player_photo_path(n)]
+    if not preview_candidates:
+        preview_candidates = all_match_names if all_match_names else (all_names if all_names else ["Antho"])
+    preview_player_tab1 = preview_candidates[0]
+    render_cards_preview_row(main_override_cards, preview_player_tab1, st.session_state.get('active_font_path', DEFAULT_FONT_PATH))
 
     st.write("---")
 
@@ -1076,10 +1134,29 @@ with tab_hist:
             df_h2 = pd.read_json(io.StringIO(chosen_row['Team2_JSON']))
             st.dataframe(df_h2[["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif"]], hide_index=True)
 
-        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match"):
+        st.write("---")
+        st.subheader("🃏 Choix des cartes pour la re-génération")
+        hist_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="hist_use_default_cards_chk")
+
+        if not hist_use_default_cards:
+            hist_override_cards = render_card_selector_ui("hist_match", get_available_cards_list(), get_cards_grouped_by_generation())
+        else:
+            hist_override_cards = {
+                't1': st.session_state.get('global_card_t1', 'card_blue.png'),
+                't2': st.session_state.get('global_card_t2', 'card_red.png'),
+                'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
+            }
+
+        hist_all_names = df_h1["Nom du Joueur"].tolist() + df_h2["Nom du Joueur"].tolist()
+        hist_photo_names = [n for n in hist_all_names if get_player_photo_path(n)]
+        hist_preview_name = hist_photo_names[0] if hist_photo_names else (hist_all_names[0] if hist_all_names else "Antho")
+        render_cards_preview_row(hist_override_cards, hist_preview_name, st.session_state.get('active_font_path', DEFAULT_FONT_PATH))
+
+        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match", type="primary"):
             st.session_state.last_team1 = df_h1
             st.session_state.last_team2 = df_h2
             st.session_state.open_teams_popup = True
+            st.session_state.active_override_cards = hist_override_cards if not hist_use_default_cards else None
             st.rerun()
 
 # ==========================================
@@ -1125,7 +1202,6 @@ with tab_font:
             generations = get_cards_grouped_by_generation()
             selected_gen_global = st.selectbox("Choisir la génération / série homogène :", options=list(generations.keys()), key="global_gen_select")
             if st.button("🎲 Tirer un pack aléatoire global de cette génération", key="btn_random_global_gen", type="primary"):
-                import random
                 g_cards = generations[selected_gen_global]
                 st.session_state['global_card_t1'] = random.choice(g_cards)
                 st.session_state['global_card_t2'] = random.choice(g_cards)
@@ -1205,7 +1281,6 @@ with tab_calib:
             key="calib_player_select"
         )
 
-        # Chargement des valeurs mémorisées pour cette génération dès qu'on change de génération
         if st.session_state.get("calib_loaded_gen") != selected_gen_calib:
             cur_size, cur_x, cur_y = get_generation_photo_params(selected_gen_calib)
             st.session_state["calib_loaded_gen"] = selected_gen_calib
