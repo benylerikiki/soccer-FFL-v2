@@ -17,6 +17,7 @@ DATA_FILE = 'database_joueurs_v2.xlsx'
 BACKUP_FILE = 'database_joueurs_v2_backup.xlsx'
 JOKERS_FILE = 'database_jokers.xlsx'
 HISTORY_FILE = 'database_historique.xlsx'
+CARDS_CONFIG_FILE = 'database_cartes_config.xlsx'
 DEFAULT_FONT_PATH = 'FootballAttack.otf'
 LOGO_PATH = 'icon_ffl.png'
 IMAGE_PATH = 'Intro.jpeg'
@@ -146,6 +147,9 @@ if 'db_editor_version' not in st.session_state:
 if 'jokers_editor_version' not in st.session_state:
     st.session_state['jokers_editor_version'] = 0
 
+if 'cards_cfg_editor_version' not in st.session_state:
+    st.session_state['cards_cfg_editor_version'] = 0
+
 if 'auto_selected' not in st.session_state:
     st.session_state.auto_selected = set()
 
@@ -198,6 +202,49 @@ def push_file_to_github(file_path: str, content_bytes: bytes, commit_message: st
     except Exception as e:
         st.error(f"❌ Erreur synchronisation GitHub ({file_path}) : {e}")
         return False
+
+# --- CHARGEMENT / SAUVEGARDE CALIBRAGE CARTES ---
+DEFAULT_PHOTO_SIZE_PCT = 82
+DEFAULT_PHOTO_X_PCT = 50
+DEFAULT_PHOTO_Y_PCT = 35
+
+def load_cards_config():
+    cols = ["Carte", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]
+    if os.path.exists(CARDS_CONFIG_FILE):
+        try:
+            df = pd.read_excel(CARDS_CONFIG_FILE)
+            for c in cols:
+                if c not in df.columns:
+                    df[c] = DEFAULT_PHOTO_SIZE_PCT if c == "Taille (%)" else (DEFAULT_PHOTO_X_PCT if c == "Pos_X (%)" else DEFAULT_PHOTO_Y_PCT)
+            return df[cols]
+        except Exception:
+            pass
+    return pd.DataFrame(columns=cols)
+
+def save_cards_config(df):
+    clean_df = df.copy()
+    clean_df.to_excel(CARDS_CONFIG_FILE, index=False)
+
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+        clean_df.to_excel(writer, index=False)
+    buffer.seek(0)
+
+    push_file_to_github(CARDS_CONFIG_FILE, buffer.getvalue(), "Mise à jour calibrage photos cartes [via Soccer FFL]")
+
+def get_card_photo_params(card_path):
+    card_name = os.path.basename(card_path)
+    cfg_df = st.session_state.get('cards_config_df')
+    if cfg_df is not None and not cfg_df.empty and "Carte" in cfg_df.columns:
+        match = cfg_df[cfg_df["Carte"] == card_name]
+        if not match.empty:
+            row = match.iloc[0]
+            return (
+                float(row.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
+                float(row.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
+                float(row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
+            )
+    return float(DEFAULT_PHOTO_SIZE_PCT), float(DEFAULT_PHOTO_X_PCT), float(DEFAULT_PHOTO_Y_PCT)
 
 # --- CHARGEMENT / SAUVEGARDE BASE JOUEURS ---
 def load_data():
@@ -356,6 +403,9 @@ if 'players_df' not in st.session_state:
 if 'jokers_db' not in st.session_state:
     st.session_state.jokers_db = load_jokers_db()
 
+if 'cards_config_df' not in st.session_state:
+    st.session_state.cards_config_df = load_cards_config()
+
 # ==========================================
 # 2. CSS & STYLES
 # ==========================================
@@ -386,7 +436,7 @@ st.markdown(
     <style>
     div[data-testid="stImage"] img {
         object-fit: contain !important;
-        max-width: 130px !important;
+        max-width: 180px !important;
         height: auto !important;
         margin: 0 auto !important;
         display: block !important;
@@ -493,7 +543,7 @@ if st.session_state.get('show_landing', True):
 # ==========================================
 # ⚽ RENDU DU TERRAIN & INCRUSTATION CARTE
 # ==========================================
-def create_player_card(card_path, player_name, is_custom_fut=False, override_font_path=None):
+def create_player_card(card_path, player_name, is_custom_fut=False, override_font_path=None, override_photo_params=None):
     if not os.path.exists(card_path):
         return None
     
@@ -503,28 +553,28 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
 
     w, h = card_img.size
 
-    # --- 1. INCRUSTATION DU PORTRAIT (PROPORTIONS CONSERVÉES + CLIPPÉ SUR LA CARTE) ---
+    # --- 1. INCRUSTATION DU PORTRAIT (RATIO 1:1 CONSERVÉ + PARAMÈTRES BDD + CLIPPÉ SUR LA CARTE) ---
     photo_path = get_player_photo_path(player_name)
     if photo_path and os.path.exists(photo_path):
         try:
+            if override_photo_params is not None:
+                size_pct, pos_x_pct, pos_y_pct = override_photo_params
+            else:
+                size_pct, pos_x_pct, pos_y_pct = get_card_photo_params(card_path)
+
             with Image.open(photo_path).convert("RGBA") as photo_img:
                 p_w, p_h = photo_img.size
-                target_h = int(h * 0.42)
-                max_w = int(w * 0.92)
-
-                scale = target_h / p_h
-                new_p_w = int(p_w * scale)
-                new_p_h = target_h
-
-                if new_p_w > max_w:
-                    scale = max_w / p_w
-                    new_p_w = max_w
-                    new_p_h = int(p_h * scale)
+                target_w = max(10, int(w * (size_pct / 100.0)))
+                scale = target_w / p_w
+                new_p_w = target_w
+                new_p_h = max(10, int(p_h * scale))
 
                 photo_resized = photo_img.resize((new_p_w, new_p_h), Image.Resampling.LANCZOS)
 
-                paste_x = (w - new_p_w) // 2
-                paste_y = int(h * 0.34) - (new_p_h // 2)
+                center_x = int(w * (pos_x_pct / 100.0))
+                center_y = int(h * (pos_y_pct / 100.0))
+                paste_x = center_x - (new_p_w // 2)
+                paste_y = center_y - (new_p_h // 2)
 
                 layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
                 layer.paste(photo_resized, (paste_x, paste_y), photo_resized)
@@ -771,7 +821,13 @@ if st.session_state.get("open_teams_popup", False):
     override = st.session_state.get('active_override_cards', None)
     show_teams_popup(st.session_state.last_team1, st.session_state.last_team2, override_cards=override)
 
-tab1, tab_hist, tab_font, tab2 = st.tabs(["⚖️ Équilibrage du Jour", "📜 Historique", "🎨 Police & Cartes", "🏃 Gestion des Bases"])
+tab1, tab_hist, tab_font, tab_calib, tab2 = st.tabs([
+    "⚖️ Équilibrage du Jour",
+    "📜 Historique",
+    "🎨 Police & Cartes",
+    "📐 Calibrage Cartes",
+    "🏃 Gestion des Bases"
+])
 
 # ==========================================
 # ⚖️ TAB 1 : ÉQUILIBRAGE DU JOUR
@@ -1094,15 +1150,121 @@ with tab_font:
     for idx_p, (c_label, c_path) in enumerate(cards_preview_meta):
         with prev_cols[idx_p]:
             st.caption(f"**{c_label}**")
-            prev_file_path = get_preview_card_path(c_path)
-            if os.path.exists(prev_file_path):
-                img_prev = create_player_card(prev_file_path, custom_preview_name, is_custom_fut=False, override_font_path=preview_font_path)
+            if os.path.exists(c_path):
+                img_prev = create_player_card(c_path, custom_preview_name, is_custom_fut=False, override_font_path=preview_font_path)
                 if img_prev:
                     st.image(img_prev, use_container_width=False)
                 else:
                     st.warning("Erreur rendu")
             else:
                 st.info("Introuvable")
+
+# ==========================================
+# 📐 TAB CALIBRAGE CARTES (TAILLE & POSITION DES PHOTOS)
+# ==========================================
+with tab_calib:
+    st.header("📐 Calibrage de la Taille et Position des Photos")
+    st.caption("Toutes les photos sont au ratio 1:1 (1792 × 1792) : la hauteur s'ajuste automatiquement à la largeur choisie.")
+
+    calib_cards = get_available_cards_list()
+    reg_list_cal = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
+    jok_list_cal = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
+    all_names_cal = sorted(list(set(reg_list_cal + jok_list_cal)))
+
+    # Privilégier un joueur qui possède déjà une photo par défaut
+    players_with_photo = [n for n in all_names_cal if get_player_photo_path(n)]
+    sample_options = players_with_photo if players_with_photo else (all_names_cal if all_names_cal else ["Antho"])
+
+    col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
+
+    with col_cal_ctrl:
+        selected_calib_card = st.selectbox(
+            "Carte FUT à calibrer :",
+            options=calib_cards,
+            format_func=lambda p: os.path.basename(p),
+            key="calib_card_select"
+        )
+        selected_calib_player = st.selectbox(
+            "Portrait témoin pour l'aperçu :",
+            options=sample_options,
+            key="calib_player_select"
+        )
+
+        # Chargement des valeurs mémorisées pour cette carte si on change de sélection
+        card_basename = os.path.basename(selected_calib_card)
+        if st.session_state.get("calib_loaded_card") != card_basename:
+            cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
+            st.session_state["calib_loaded_card"] = card_basename
+            st.session_state["calib_slider_size"] = int(round(cur_size))
+            st.session_state["calib_slider_x"] = int(round(cur_x))
+            st.session_state["calib_slider_y"] = int(round(cur_y))
+
+        cal_size = st.slider("Taille du portrait (% de la largeur de la carte) :", min_value=30, max_value=140, key="calib_slider_size")
+        cal_x = st.slider("Position horizontale X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
+        cal_y = st.slider("Position verticale Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
+
+        c_btn1, c_btn2 = st.columns(2)
+        with c_btn1:
+            if st.button("💾 Enregistrer pour cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
+                cfg_df = st.session_state.cards_config_df.copy()
+                new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
+                    idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
+                    for k, v in new_entry.items():
+                        cfg_df.loc[idx, k] = v
+                else:
+                    cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+
+                st.session_state.cards_config_df = cfg_df
+                save_cards_config(cfg_df)
+                st.session_state.cards_cfg_editor_version += 1
+                st.success(f"✅ Réglage enregistré pour **{card_basename}** !")
+                st.rerun()
+
+        with c_btn2:
+            if st.button("📋 Appliquer à TOUTES les cartes", use_container_width=True, key="btn_save_all_calib"):
+                all_rows = [
+                    {"Carte": os.path.basename(cp), "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                    for cp in calib_cards
+                ]
+                cfg_df = pd.DataFrame(all_rows)
+                st.session_state.cards_config_df = cfg_df
+                save_cards_config(cfg_df)
+                st.session_state.cards_cfg_editor_version += 1
+                st.success(f"✅ Réglage appliqué aux **{len(all_rows)} cartes** !")
+                st.rerun()
+
+    with col_cal_prev:
+        st.caption(f"**Aperçu temps réel ({card_basename})**")
+        if os.path.exists(selected_calib_card):
+            preview_font_path = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
+            calib_preview_img = create_player_card(
+                selected_calib_card,
+                selected_calib_player,
+                is_custom_fut=False,
+                override_font_path=preview_font_path,
+                override_photo_params=(cal_size, cal_x, cal_y)
+            )
+            if calib_preview_img:
+                st.image(calib_preview_img, width=220)
+            else:
+                st.warning("Erreur de rendu")
+
+    st.write("---")
+    st.subheader("🗄️ Base de données des réglages par carte")
+    edited_cfg_df = st.data_editor(
+        st.session_state.cards_config_df,
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        key=f"editor_cards_cfg_{st.session_state.cards_cfg_editor_version}"
+    )
+    if st.button("💾 Enregistrer les modifications du tableau", key="btn_save_cfg_table"):
+        st.session_state.cards_config_df = edited_cfg_df
+        st.session_state.pop("calib_loaded_card", None)
+        save_cards_config(edited_cfg_df)
+        st.success("✅ Base de calibrage sauvegardée et synchronisée sur GitHub !")
+        st.rerun()
 
 # ==========================================
 # 🏃 TAB 2 : GESTION DES BASES & PHOTOS
