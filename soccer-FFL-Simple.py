@@ -503,22 +503,31 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
 
     w, h = card_img.size
 
-    # --- 1. INCRUSTATION DIRECTE DE LA PHOTO (SI DISPONIBLE) ---
+    # --- 1. INCRUSTATION DU PORTRAIT (HAUTEUR FIXÉE, LARGEUR ÉTENDUE) ---
     photo_path = get_player_photo_path(player_name)
     if photo_path and os.path.exists(photo_path):
         try:
             with Image.open(photo_path).convert("RGBA") as photo_img:
-                ph_w, ph_h = photo_img.size
-                max_photo_w = int(w * 0.60)
-                max_photo_h = int(h * 0.40)
-                ratio = min(max_photo_w / ph_w, max_photo_h / ph_h)
-                new_p_w = int(ph_w * ratio)
-                new_p_h = int(ph_h * ratio)
+                p_w, p_h = photo_img.size
+                
+                # Hauteur cible calée sur la zone actuelle, largeur libre pour approcher les bords
+                target_h = int(h * 0.42)
+                max_allowed_w = int(w * 0.96)
+                
+                scale_h = target_h / p_h
+                new_p_w = int(p_w * scale_h)
+                new_p_h = target_h
+                
+                # Sécurité si une image est ultra-large par rapport à sa hauteur
+                if new_p_w > max_allowed_w:
+                    scale_w = max_allowed_w / p_w
+                    new_p_w = max_allowed_w
+                    new_p_h = int(p_h * scale_w)
                 
                 photo_resized = photo_img.resize((new_p_w, new_p_h), Image.Resampling.LANCZOS)
                 
                 paste_x = (w - new_p_w) // 2
-                paste_y = int(h * 0.32) - (new_p_h // 2)
+                paste_y = int(h * 0.34) - (new_p_h // 2)
                 
                 card_img.paste(photo_resized, (paste_x, paste_y), photo_resized)
         except Exception:
