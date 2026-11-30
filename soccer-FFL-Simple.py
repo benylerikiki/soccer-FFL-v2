@@ -4,7 +4,7 @@ import os
 import shutil
 import matplotlib.pyplot as plt
 import matplotlib.patches as patches
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageChops, ImageDraw, ImageFont
 import io
 import itertools
 import re
@@ -491,7 +491,7 @@ if st.session_state.get('show_landing', True):
     st.stop()
 
 # ==========================================
-# ⚽ RENDU DU TERRAIN & INCRUSTATION CARTE (SANS MAILLOT NI RECADRAGE)
+# ⚽ RENDU DU TERRAIN & INCRUSTATION CARTE
 # ==========================================
 def create_player_card(card_path, player_name, is_custom_fut=False, override_font_path=None):
     if not os.path.exists(card_path):
@@ -503,21 +503,37 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
 
     w, h = card_img.size
 
-    # --- 1. INCRUSTATION DU PORTRAIT (HAUTEUR FIXE + LARGEUR QUASI PLEINE CARTE) ---
+    # --- 1. INCRUSTATION DU PORTRAIT (PROPORTIONS CONSERVÉES + CLIPPÉ SUR LA CARTE) ---
     photo_path = get_player_photo_path(player_name)
     if photo_path and os.path.exists(photo_path):
         try:
             with Image.open(photo_path).convert("RGBA") as photo_img:
-                # Hauteur fixée sur la zone actuelle, largeur étendue jusqu'aux bords de la carte
+                p_w, p_h = photo_img.size
                 target_h = int(h * 0.42)
-                target_w = int(w * 0.95)
+                max_w = int(w * 0.92)
 
-                photo_resized = photo_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                scale = target_h / p_h
+                new_p_w = int(p_w * scale)
+                new_p_h = target_h
 
-                paste_x = (w - target_w) // 2
-                paste_y = int(h * 0.34) - (target_h // 2)
+                if new_p_w > max_w:
+                    scale = max_w / p_w
+                    new_p_w = max_w
+                    new_p_h = int(p_h * scale)
 
-                card_img.paste(photo_resized, (paste_x, paste_y), photo_resized)
+                photo_resized = photo_img.resize((new_p_w, new_p_h), Image.Resampling.LANCZOS)
+
+                paste_x = (w - new_p_w) // 2
+                paste_y = int(h * 0.34) - (new_p_h // 2)
+
+                layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+                layer.paste(photo_resized, (paste_x, paste_y), photo_resized)
+
+                card_alpha = card_img.split()[3]
+                clipped_alpha = ImageChops.darker(layer.split()[3], card_alpha)
+                layer.putalpha(clipped_alpha)
+
+                card_img = Image.alpha_composite(card_img, layer)
         except Exception:
             pass
 
@@ -670,7 +686,7 @@ def show_teams_popup(t1, t2, override_cards=None):
     fig_combined.savefig(buf, format="png", bbox_inches='tight', dpi=250, facecolor='#226343')
     buf.seek(0)
     
-    st.download_button(label="📸 Télécharger l'image (PNG)", data=buf, file_name="Compositions_FFL.png", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+    st.download_button(label="📸 Télécharger l'image (PNG)", data=buf, file_name="Compositions_FFL.png", mime="image/png", use_container_width=True)
     st.write("---")
     
     text_whatsapp = "⚽ *COMPOSITIONS DU MATCH* ⚽\n\n"
@@ -1089,7 +1105,7 @@ with tab_font:
                 st.info("Introuvable")
 
 # ==========================================
-# 🏃 TAB 2 : GESTION DES BASES & PHOTOS (SIMPLE UPLOAD)
+# 🏃 TAB 2 : GESTION DES BASES & PHOTOS
 # ==========================================
 with tab2:
     st.header("Gestion des Bases de Données & Photos")
