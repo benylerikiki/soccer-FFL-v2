@@ -27,6 +27,26 @@ def text_to_score(val) -> int:
     return 5
 
 
+def _safe_float(val, default_val: float) -> float:
+    if val is None or pd.isna(val):
+        return float(default_val)
+    try:
+        s = str(val).replace("%", "").replace(",", ".").strip()
+        if not s:
+            return float(default_val)
+        return float(s)
+    except Exception:
+        return float(default_val)
+
+
+def _pick_col(df: pd.DataFrame, candidates: list):
+    lower_map = {str(c).strip().lower(): c for c in df.columns}
+    for cand in candidates:
+        if cand.lower() in lower_map:
+            return lower_map[cand.lower()]
+    return None
+
+
 def push_db_to_github(commit_message: str = "Mise à jour soccer_ffl.db [via Soccer FFL]", max_retries: int = 3) -> bool:
     token = st.secrets.get("GITHUB_TOKEN")
     repo_name = st.secrets.get("GITHUB_REPO")
@@ -133,8 +153,68 @@ def get_connection() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS generation_config (
+            generation TEXT PRIMARY KEY,
+            taille_pct REAL NOT NULL DEFAULT 82.0,
+            pos_x_pct REAL NOT NULL DEFAULT 50.0,
+            pos_y_pct REAL NOT NULL DEFAULT 35.0
+        )
+        """
+    )
     conn.commit()
     return conn
+
+
+def import_cards_config_excel(force_overwrite: bool = False) -> int:
+    if not os.path.exists(CARDS_CFG_EXCEL):
+        return 0
+
+    conn = get_connection()
+    cnt_c = conn.execute("SELECT COUNT(*) FROM cartes_config").fetchone()[0]
+    if cnt_c > 0 and not force_overwrite:
+        conn.close()
+        return 0
+
+    imported_count = 0
+    try:
+        df_c = pd.read_excel(CARDS_CFG_EXCEL)
+        col_carte = _pick_col(df_c, ["Carte", "carte", "Nom carte", "Fichier", "carte_fut"])
+        col_taille = _pick_col(df_c, ["Taille (%)", "Taille", "taille_pct", "Size (%)", "Size"])
+        col_x = _pick_col(df_c, ["Pos_X (%)", "Pos_X", "Pos X (%)", "Pos X", "pos_x_pct", "X (%)"])
+        col_y = _pick_col(df_c, ["Pos_Y (%)", "Pos_Y", "Pos Y (%)", "Pos Y", "pos_y_pct", "Y (%)"])
+
+        if col_carte:
+            if force_overwrite:
+                conn.execute("DELETE FROM cartes_config")
+            for _, r in df_c.iterrows():
+                raw_carte = r.get(col_carte)
+                if raw_carte is None or pd.isna(raw_carte):
+                    continue
+                carte = os.path.basename(str(raw_carte).strip())
+                if not carte:
+                    continue
+                taille = _safe_float(r.get(col_taille), DEFAULT_PHOTO_SIZE_PCT) if col_taille else DEFAULT_PHOTO_SIZE_PCT
+                pos_x = _safe_float(r.get(col_x), DEFAULT_PHOTO_X_PCT) if col_x else DEFAULT_PHOTO_X_PCT
+                pos_y = _safe_float(r.get(col_y), DEFAULT_PHOTO_Y_PCT) if col_y else DEFAULT_PHOTO_Y_PCT
+
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO cartes_config (carte, taille_pct, pos_x_pct, pos_y_pct)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (carte, taille, pos_x, pos_y),
+                )
+                imported_count += 1
+            conn.commit()
+    except Exception:
+        imported_count = 0
+
+    conn.close()
+    if imported_count > 0:
+        push_db_to_github(f"Import {imported_count} réglages cartes depuis Excel [via Soccer FFL]")
+    return imported_count
 
 
 def _import_excel_if_empty(conn: sqlite3.Connection) -> bool:
@@ -233,32 +313,12 @@ def _import_excel_if_empty(conn: sqlite3.Connection) -> bool:
         except Exception:
             pass
 
-    cnt_c = conn.execute("SELECT COUNT(*) FROM cartes_config").fetchone()[0]
-    if cnt_c == 0 and os.path.exists(CARDS_CFG_EXCEL):
-        try:
-            df_c = pd.read_excel(CARDS_CFG_EXCEL)
-            for _, r in df_c.iterrows():
-                carte = str(r.get("Carte", "")).strip()
-                if not carte:
-                    continue
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO cartes_config (carte, taille_pct, pos_x_pct, pos_y_pct)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        carte,
-                        float(r.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
-                        float(r.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
-                        float(r.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
-                    ),
-                )
-            imported_any = True
-        except Exception:
-            pass
-
     if imported_any:
         conn.commit()
+
+    if import_cards_config_excel(force_overwrite=False) > 0:
+        imported_any = True
+
     return imported_any
 
 
@@ -443,7 +503,7 @@ def save_cards_config_df(df: pd.DataFrame):
     conn = get_connection()
     conn.execute("DELETE FROM cartes_config")
     for _, r in df.iterrows():
-        carte = str(r.get("Carte", "")).strip()
+        carte = os.path.basename(str(r.get("Carte", "")).strip())
         if not carte:
             continue
         conn.execute(
@@ -453,11 +513,44 @@ def save_cards_config_df(df: pd.DataFrame):
             """,
             (
                 carte,
-                float(r.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
-                float(r.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
-                float(r.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
+                _safe_float(r.get("Taille (%)"), DEFAULT_PHOTO_SIZE_PCT),
+                _safe_float(r.get("Pos_X (%)"), DEFAULT_PHOTO_X_PCT),
+                _safe_float(r.get("Pos_Y (%)"), DEFAULT_PHOTO_Y_PCT),
             ),
         )
     conn.commit()
     conn.close()
-    push_db_to_github("Mise à jour calibrage cartes [via Soccer FFL]")
+    push_db_to_github("Mise à jour calibrage cartes individuelles [via Soccer FFL]")
+
+
+def load_generations_config_df() -> pd.DataFrame:
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT generation, taille_pct, pos_x_pct, pos_y_pct FROM generation_config ORDER BY generation"
+    ).fetchall()
+    conn.close()
+    return pd.DataFrame(rows, columns=["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"])
+
+
+def save_generations_config_df(df: pd.DataFrame):
+    conn = get_connection()
+    conn.execute("DELETE FROM generation_config")
+    for _, r in df.iterrows():
+        gen = str(r.get("Génération", "")).strip().lower()
+        if not gen:
+            continue
+        conn.execute(
+            """
+            INSERT INTO generation_config (generation, taille_pct, pos_x_pct, pos_y_pct)
+            VALUES (?, ?, ?, ?)
+            """,
+            (
+                gen,
+                _safe_float(r.get("Taille (%)"), DEFAULT_PHOTO_SIZE_PCT),
+                _safe_float(r.get("Pos_X (%)"), DEFAULT_PHOTO_X_PCT),
+                _safe_float(r.get("Pos_Y (%)"), DEFAULT_PHOTO_Y_PCT),
+            ),
+        )
+    conn.commit()
+    conn.close()
+    push_db_to_github("Mise à jour calibrage par génération [via Soccer FFL]")
