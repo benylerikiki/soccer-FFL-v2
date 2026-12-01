@@ -26,8 +26,10 @@ def text_to_score(val) -> int:
         return max(1, min(10, int(match.group())))
     return 5
 
+import time
 
-def push_db_to_github(commit_message: str = "Mise à jour soccer_ffl.db [via Soccer FFL]") -> bool:
+
+def push_db_to_github(commit_message: str = "Mise à jour soccer_ffl.db [via Soccer FFL]", max_retries: int = 3) -> bool:
     token = st.secrets.get("GITHUB_TOKEN")
     repo_name = st.secrets.get("GITHUB_REPO")
     branch = st.secrets.get("GITHUB_BRANCH", "main")
@@ -41,26 +43,33 @@ def push_db_to_github(commit_message: str = "Mise à jour soccer_ffl.db [via Soc
 
         g = Github(token)
         repo = g.get_repo(repo_name)
-        try:
-            file_content = repo.get_contents(DB_FILE, ref=branch)
-            repo.update_file(
-                path=file_content.path,
-                message=commit_message,
-                content=content_bytes,
-                sha=file_content.sha,
-                branch=branch,
-            )
-        except GithubException as ge:
-            if ge.status == 404:
-                repo.create_file(
-                    path=DB_FILE,
+
+        for attempt in range(1, max_retries + 1):
+            try:
+                file_content = repo.get_contents(DB_FILE, ref=branch)
+                repo.update_file(
+                    path=file_content.path,
                     message=commit_message,
                     content=content_bytes,
+                    sha=file_content.sha,
                     branch=branch,
                 )
-            else:
+                return True
+            except GithubException as ge:
+                if ge.status == 404:
+                    repo.create_file(
+                        path=DB_FILE,
+                        message=commit_message,
+                        content=content_bytes,
+                        branch=branch,
+                    )
+                    return True
+                if ge.status == 409 and attempt < max_retries:
+                    time.sleep(0.5 * attempt)
+                    continue
                 raise ge
-        return True
+
+        return False
     except Exception as e:
         st.error(f"❌ Erreur synchronisation GitHub ({DB_FILE}) : {e}")
         return False
