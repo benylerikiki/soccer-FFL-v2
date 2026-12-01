@@ -9,6 +9,7 @@ import io
 import itertools
 import re
 import base64
+import random
 from datetime import datetime
 
 from db_sync import (
@@ -132,13 +133,40 @@ def get_card_generation(filename):
 def get_available_cards_list():
     available_cards = []
     if os.path.exists(CARTE_FUT_DIR):
-        available_cards = [os.path.join(CARTE_FUT_DIR, f) for f in os.listdir(CARTE_FUT_DIR) if f.lower().endswith('.png')]
+        available_cards = sorted([os.path.join(CARTE_FUT_DIR, f) for f in os.listdir(CARTE_FUT_DIR) if f.lower().endswith('.png')])
     for default_c in ['card_blue.png', 'card_red.png', 'card_yellow.png']:
         if os.path.exists(default_c) and default_c not in available_cards:
             available_cards.append(default_c)
     if not available_cards:
         available_cards = ['card_blue.png', 'card_red.png', 'card_yellow.png']
     return available_cards
+
+
+def pick_distinct_cards(pool_cards: list, fallback_cards: list = None, count: int = 3) -> list:
+    """Tire jusqu'à `count` cartes distinctes en privilégiant `pool_cards`."""
+    unique_pool = []
+    for c in (pool_cards or []):
+        if c and os.path.exists(c) and c not in unique_pool:
+            unique_pool.append(c)
+
+    if len(unique_pool) >= count:
+        return random.sample(unique_pool, count)
+
+    chosen = list(unique_pool)
+    for c in (fallback_cards or []):
+        if len(chosen) >= count:
+            break
+        if c and os.path.exists(c) and c not in chosen:
+            chosen.append(c)
+
+    if not chosen:
+        defaults = [d for d in ['card_blue.png', 'card_red.png', 'card_yellow.png'] if os.path.exists(d)]
+        chosen = defaults or (pool_cards or [])[:1]
+
+    while len(chosen) < count:
+        chosen.append(chosen[-1])
+
+    return chosen[:count]
 
 
 def get_preview_card_path(full_card_path):
@@ -847,48 +875,104 @@ with tab1:
         remaining_options = [n for n in all_match_names if n != j1] if j1 != "Aucune restriction" else []
         j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
 
+    # ==========================================
+    # 4. CARTES POUR CE MATCH
+    # ==========================================
     st.write("---")
     st.subheader("4. Cartes pour ce Match")
     main_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="main_use_default_cards_chk")
 
+    available_cards_list = get_available_cards_list()
+    generations = {}
+    for c_path in available_cards_list:
+        gen = get_card_generation(c_path)
+        generations.setdefault(gen, []).append(c_path)
+
     main_override_cards = None
     if not main_use_default_cards:
-        available_cards_list = get_available_cards_list()
-        main_card_mode = st.radio("Mode de sélection des cartes :", ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"], key="main_card_mode_select")
+        main_card_mode = st.radio(
+            "Mode de sélection des cartes :",
+            ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"],
+            key="main_card_mode_select"
+        )
 
         if main_card_mode == "Manuel (Équipe par Équipe)":
             mc_t1 = st.selectbox("Carte Équipe 1 :", options=available_cards_list, key="match_sel_t1_card")
             mc_t2 = st.selectbox("Carte Équipe 2 :", options=available_cards_list, key="match_sel_t2_card")
             mc_joker = st.selectbox("Carte Jokers :", options=available_cards_list, key="match_sel_joker_card")
+
+            if len({mc_t1, mc_t2, mc_joker}) < 3:
+                st.warning("⚠️ Attention : au moins deux cartes sélectionnées sont identiques.")
+
             main_override_cards = {'t1': mc_t1, 't2': mc_t2, 'joker': mc_joker}
         else:
-            generations = {}
-            for c_path in available_cards_list:
-                gen = get_card_generation(c_path)
-                generations.setdefault(gen, []).append(c_path)
-            selected_gen_main = st.selectbox("Série homogène / Génération :", options=list(generations.keys()), key="main_sel_gen")
+            gen_keys = list(generations.keys())
+            selected_gen_main = st.selectbox("Série homogène / Génération :", options=gen_keys, key="main_sel_gen")
+
+            c_rnd_gen, c_rnd_auto = st.columns(2)
+            with c_rnd_gen:
+                if st.button("🎲 3 cartes dans cette génération", key="main_btn_rnd_gen", use_container_width=True):
+                    g_cards = generations[selected_gen_main]
+                    picked = pick_distinct_cards(g_cards, available_cards_list, 3)
+                    st.session_state['main_random_gen_label'] = selected_gen_main
+                    st.session_state['main_random_override'] = {
+                        't1': picked[0],
+                        't2': picked[1],
+                        'joker': picked[2],
+                    }
+                    st.rerun()
+
+            with c_rnd_auto:
+                if st.button("✨ Génération & 3 cartes auto", key="main_btn_rnd_auto_gen", use_container_width=True):
+                    eligible_gens = [g for g, cards in generations.items() if len(set(cards)) >= 3]
+                    chosen_gen = random.choice(eligible_gens if eligible_gens else gen_keys)
+                    picked = pick_distinct_cards(generations[chosen_gen], available_cards_list, 3)
+                    st.session_state['main_random_gen_label'] = chosen_gen
+                    st.session_state['main_random_override'] = {
+                        't1': picked[0],
+                        't2': picked[1],
+                        'joker': picked[2],
+                    }
+                    st.rerun()
 
             if 'main_random_override' not in st.session_state:
-                import random
                 g_cards = generations[selected_gen_main]
-                st.session_state['main_random_override'] = {'t1': random.choice(g_cards), 't2': random.choice(g_cards), 'joker': random.choice(g_cards)}
-
-            if st.button("🎲 Tirer un nouveau pack aléatoire", key="main_btn_rnd_gen"):
-                import random
-                g_cards = generations[selected_gen_main]
+                picked = pick_distinct_cards(g_cards, available_cards_list, 3)
+                st.session_state['main_random_gen_label'] = selected_gen_main
                 st.session_state['main_random_override'] = {
-                    't1': random.choice(g_cards),
-                    't2': random.choice(g_cards),
-                    'joker': random.choice(g_cards)
+                    't1': picked[0],
+                    't2': picked[1],
+                    'joker': picked[2],
                 }
-                st.rerun()
+
             main_override_cards = st.session_state.get('main_random_override', None)
+            if st.session_state.get('main_random_gen_label'):
+                st.caption(f"Génération tirée : **{st.session_state['main_random_gen_label']}** (3 cartes distinctes garanties)")
     else:
         main_override_cards = {
             't1': st.session_state.get('global_card_t1', 'card_blue.png'),
             't2': st.session_state.get('global_card_t2', 'card_red.png'),
             'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
         }
+
+    # --- APERÇU DES 3 CARTES AVANT GÉNÉRATION ---
+    if main_override_cards:
+        st.markdown("**👁️ Aperçu des cartes sélectionnées :**")
+        prev_sample_name = all_match_names[0] if all_match_names else "Antho"
+        prev_font = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
+        p_cols = st.columns(3)
+        cards_to_show = [
+            ("🔵 Équipe 1", main_override_cards.get('t1')),
+            ("🔴 Équipe 2", main_override_cards.get('t2')),
+            ("🃏 Jokers", main_override_cards.get('joker')),
+        ]
+        for idx_c, (lbl_c, path_c) in enumerate(cards_to_show):
+            with p_cols[idx_c]:
+                st.caption(f"{lbl_c} — `{os.path.basename(path_c) if path_c else 'N/A'}`")
+                if path_c and os.path.exists(path_c):
+                    img_c = create_player_card(path_c, prev_sample_name, is_custom_fut=False, override_font_path=prev_font)
+                    if img_c:
+                        st.image(img_c, width=140)
 
     st.write("---")
 
@@ -976,17 +1060,12 @@ with tab_font:
                 st.success("✅ Enregistré !")
                 st.rerun()
         else:
-            generations = {}
-            for c_path in available_cards:
-                gen = get_card_generation(c_path)
-                generations.setdefault(gen, []).append(c_path)
             selected_gen_global = st.selectbox("Choisir la génération / série homogène :", options=list(generations.keys()), key="global_gen_select")
             if st.button("🎲 Tirer un pack aléatoire global de cette génération", key="btn_random_global_gen", type="primary"):
-                import random
-                g_cards = generations[selected_gen_global]
-                st.session_state['global_card_t1'] = random.choice(g_cards)
-                st.session_state['global_card_t2'] = random.choice(g_cards)
-                st.session_state['global_card_joker'] = random.choice(g_cards)
+                picked = pick_distinct_cards(generations[selected_gen_global], available_cards, 3)
+                st.session_state['global_card_t1'] = picked[0]
+                st.session_state['global_card_t2'] = picked[1]
+                st.session_state['global_card_joker'] = picked[2]
                 st.success(f"✅ Pack aléatoire de la génération **{selected_gen_global}** appliqué !")
                 st.rerun()
 
