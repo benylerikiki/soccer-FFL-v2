@@ -117,6 +117,22 @@ def get_cards_grouped_by_generation():
         generations.setdefault(gen, []).append(c_path)
     return generations
 
+def get_available_fonts_list():
+    fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
+    if DEFAULT_FONT_PATH not in fonts:
+        fonts.append(DEFAULT_FONT_PATH)
+    return sorted(list(set(fonts)))
+
+def resolve_font_path(font_filename):
+    if not font_filename:
+        return st.session_state.get('active_font_path') or DEFAULT_FONT_PATH
+    in_fonts = os.path.join(FONTS_DIR, font_filename)
+    if os.path.exists(in_fonts):
+        return in_fonts
+    if os.path.exists(font_filename):
+        return font_filename
+    return DEFAULT_FONT_PATH
+
 def get_preview_card_path(full_card_path):
     filename = os.path.basename(full_card_path)
     prev_path = os.path.join(CARTE_FUT_PREV_DIR, filename)
@@ -736,7 +752,7 @@ def render_cards_preview_row(cards_dict, preview_player_name, font_path):
             else:
                 st.info("Introuvable")
 
-def draw_combined_field(t1, t2, override_cards=None):
+def draw_combined_field(t1, t2, override_cards=None, override_font_path=None):
     fig, ax = plt.subplots(figsize=(10, 6.5))
     fig.patch.set_facecolor('#226343')
     ax.set_facecolor('#226343')
@@ -783,7 +799,7 @@ def draw_combined_field(t1, t2, override_cards=None):
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t1_card
             
-        card_img = create_player_card(chosen_path, p_name)
+        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
         
@@ -802,7 +818,7 @@ def draw_combined_field(t1, t2, override_cards=None):
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t2_card
             
-        card_img = create_player_card(chosen_path, p_name)
+        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
     
@@ -816,9 +832,9 @@ def draw_combined_field(t1, t2, override_cards=None):
     return fig
 
 @st.dialog("Compositions du Match", width="large")
-def show_teams_popup(t1, t2, override_cards=None):
+def show_teams_popup(t1, t2, override_cards=None, override_font_path=None):
     st.write("Match équilibré généré avec succès ! 📸")
-    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards)
+    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards, override_font_path=override_font_path)
     st.pyplot(fig_combined, use_container_width=True)
     
     buf = io.BytesIO()
@@ -908,7 +924,13 @@ with col_home:
 if st.session_state.get("open_teams_popup", False):
     st.session_state.open_teams_popup = False
     override = st.session_state.get('active_override_cards', None)
-    show_teams_popup(st.session_state.last_team1, st.session_state.last_team2, override_cards=override)
+    override_font = st.session_state.get('active_override_font', None)
+    show_teams_popup(
+        st.session_state.last_team1,
+        st.session_state.last_team2,
+        override_cards=override,
+        override_font_path=override_font
+    )
 
 tab1, tab_hist, tab_font, tab_calib, tab2 = st.tabs([
     "⚖️ Équilibrage du Jour",
@@ -1089,7 +1111,6 @@ with tab1:
             'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
         }
 
-    # Aperçu des cartes avant génération de la convocation / équipes
     preview_candidates = [n for n in all_match_names if get_player_photo_path(n)]
     if not preview_candidates:
         preview_candidates = all_match_names if all_match_names else (all_names if all_names else ["Antho"])
@@ -1111,6 +1132,7 @@ with tab1:
                 save_match_to_history(best_team1, best_team2)
                 st.session_state.open_teams_popup = True
                 st.session_state.active_override_cards = main_override_cards if not main_use_default_cards else None
+                st.session_state.active_override_font = None
                 st.rerun()
 
 # ==========================================
@@ -1135,7 +1157,24 @@ with tab_hist:
             st.dataframe(df_h2[["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif"]], hide_index=True)
 
         st.write("---")
-        st.subheader("🃏 Choix des cartes pour la re-génération")
+        st.subheader("🎨 Police & Cartes pour la réédition")
+
+        available_fonts_hist = get_available_fonts_list()
+        current_global_font_name = os.path.basename(st.session_state.get('active_font_path') or DEFAULT_FONT_PATH)
+        default_font_idx = available_fonts_hist.index(current_global_font_name) if current_global_font_name in available_fonts_hist else 0
+
+        hist_use_default_font = st.checkbox("Utiliser la police active globale", value=True, key="hist_use_default_font_chk")
+        if not hist_use_default_font:
+            hist_selected_font_name = st.selectbox(
+                "Police pour cette réédition :",
+                options=available_fonts_hist,
+                index=default_font_idx,
+                key="hist_font_select"
+            )
+            hist_font_path = resolve_font_path(hist_selected_font_name)
+        else:
+            hist_font_path = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
+
         hist_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="hist_use_default_cards_chk")
 
         if not hist_use_default_cards:
@@ -1150,13 +1189,14 @@ with tab_hist:
         hist_all_names = df_h1["Nom du Joueur"].tolist() + df_h2["Nom du Joueur"].tolist()
         hist_photo_names = [n for n in hist_all_names if get_player_photo_path(n)]
         hist_preview_name = hist_photo_names[0] if hist_photo_names else (hist_all_names[0] if hist_all_names else "Antho")
-        render_cards_preview_row(hist_override_cards, hist_preview_name, st.session_state.get('active_font_path', DEFAULT_FONT_PATH))
+        render_cards_preview_row(hist_override_cards, hist_preview_name, hist_font_path)
 
         if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match", type="primary"):
             st.session_state.last_team1 = df_h1
             st.session_state.last_team2 = df_h2
             st.session_state.open_teams_popup = True
             st.session_state.active_override_cards = hist_override_cards if not hist_use_default_cards else None
+            st.session_state.active_override_font = hist_font_path if not hist_use_default_font else None
             st.rerun()
 
 # ==========================================
@@ -1164,14 +1204,13 @@ with tab_hist:
 # ==========================================
 with tab_font:
     st.header("🎨 Police & Cartes Globales")
-    available_fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
-    if DEFAULT_FONT_PATH not in available_fonts: available_fonts.append(DEFAULT_FONT_PATH)
+    available_fonts = get_available_fonts_list()
 
     col_f1, col_f2 = st.columns([1, 2])
     with col_f1:
         selected_font_filename = st.selectbox("Police active :", options=available_fonts, key="global_font_select")
         if st.button("💾 Appliquer la Police", key="btn_apply_font_global", type="primary"):
-            st.session_state['active_font_path'] = os.path.join(FONTS_DIR, selected_font_filename)
+            st.session_state['active_font_path'] = resolve_font_path(selected_font_filename)
             st.success("✅ Mis à jour !")
             st.rerun()
 
