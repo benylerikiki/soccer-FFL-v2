@@ -167,54 +167,98 @@ def get_connection() -> sqlite3.Connection:
     return conn
 
 
-def import_cards_config_excel(force_overwrite: bool = False) -> int:
-    if not os.path.exists(CARDS_CFG_EXCEL):
-        return 0
+def import_generations_config_excel(force_overwrite: bool = False) -> dict:
+    info = {
+        "exists": os.path.exists(CARDS_CFG_EXCEL),
+        "path": os.path.abspath(CARDS_CFG_EXCEL),
+        "imported": 0,
+        "columns": [],
+        "error": None,
+    }
+    if not info["exists"]:
+        info["error"] = f"Fichier `{CARDS_CFG_EXCEL}` introuvable dans `{os.getcwd()}`."
+        return info
 
     conn = get_connection()
-    cnt_c = conn.execute("SELECT COUNT(*) FROM cartes_config").fetchone()[0]
-    if cnt_c > 0 and not force_overwrite:
+    cnt_g = conn.execute("SELECT COUNT(*) FROM generation_config").fetchone()[0]
+    if cnt_g > 0 and not force_overwrite:
         conn.close()
-        return 0
+        return info
 
-    imported_count = 0
     try:
-        df_c = pd.read_excel(CARDS_CFG_EXCEL)
-        col_carte = _pick_col(df_c, ["Carte", "carte", "Nom carte", "Fichier", "carte_fut"])
-        col_taille = _pick_col(df_c, ["Taille (%)", "Taille", "taille_pct", "Size (%)", "Size"])
-        col_x = _pick_col(df_c, ["Pos_X (%)", "Pos_X", "Pos X (%)", "Pos X", "pos_x_pct", "X (%)"])
-        col_y = _pick_col(df_c, ["Pos_Y (%)", "Pos_Y", "Pos Y (%)", "Pos Y", "pos_y_pct", "Y (%)"])
+        excel_data = pd.read_excel(CARDS_CFG_EXCEL, sheet_name=None)
+        if isinstance(excel_data, dict):
+            df_g = None
+            for _, sheet_df in excel_data.items():
+                if sheet_df is not None and not sheet_df.empty:
+                    df_g = sheet_df
+                    break
+            if df_g is None:
+                df_g = pd.DataFrame()
+        else:
+            df_g = excel_data
 
-        if col_carte:
-            if force_overwrite:
-                conn.execute("DELETE FROM cartes_config")
-            for _, r in df_c.iterrows():
-                raw_carte = r.get(col_carte)
-                if raw_carte is None or pd.isna(raw_carte):
-                    continue
-                carte = os.path.basename(str(raw_carte).strip())
-                if not carte:
-                    continue
-                taille = _safe_float(r.get(col_taille), DEFAULT_PHOTO_SIZE_PCT) if col_taille else DEFAULT_PHOTO_SIZE_PCT
-                pos_x = _safe_float(r.get(col_x), DEFAULT_PHOTO_X_PCT) if col_x else DEFAULT_PHOTO_X_PCT
-                pos_y = _safe_float(r.get(col_y), DEFAULT_PHOTO_Y_PCT) if col_y else DEFAULT_PHOTO_Y_PCT
+        info["columns"] = [str(c) for c in df_g.columns]
 
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO cartes_config (carte, taille_pct, pos_x_pct, pos_y_pct)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (carte, taille, pos_x, pos_y),
-                )
-                imported_count += 1
-            conn.commit()
-    except Exception:
+        col_gen = _pick_col(
+            df_g,
+            ["Génération", "Generation", "génération", "generation", "Série", "Serie", "Carte"],
+        )
+        col_taille = _pick_col(
+            df_g,
+            ["Taille (%)", "Taille", "taille_pct", "Size (%)", "Size"],
+        )
+        col_x = _pick_col(
+            df_g,
+            ["Pos_X (%)", "Pos_X", "Pos X (%)", "Pos X", "pos_x_pct", "X (%)", "X"],
+        )
+        col_y = _pick_col(
+            df_g,
+            ["Pos_Y (%)", "Pos_Y", "Pos Y (%)", "Pos Y", "pos_y_pct", "Y (%)", "Y"],
+        )
+
+        if not col_gen and not df_g.empty:
+            col_gen = df_g.columns[0]
+
+        if not col_gen:
+            info["error"] = "Impossible d'identifier la colonne Génération."
+            conn.close()
+            return info
+
+        if force_overwrite:
+            conn.execute("DELETE FROM generation_config")
+
         imported_count = 0
+        for _, r in df_g.iterrows():
+            raw_gen = r.get(col_gen)
+            if raw_gen is None or pd.isna(raw_gen):
+                continue
+            gen_name = str(raw_gen).strip().lower()
+            if not gen_name or gen_name == "nan":
+                continue
+
+            taille = _safe_float(r.get(col_taille), DEFAULT_PHOTO_SIZE_PCT) if col_taille else DEFAULT_PHOTO_SIZE_PCT
+            pos_x = _safe_float(r.get(col_x), DEFAULT_PHOTO_X_PCT) if col_x else DEFAULT_PHOTO_X_PCT
+            pos_y = _safe_float(r.get(col_y), DEFAULT_PHOTO_Y_PCT) if col_y else DEFAULT_PHOTO_Y_PCT
+
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO generation_config (generation, taille_pct, pos_x_pct, pos_y_pct)
+                VALUES (?, ?, ?, ?)
+                """,
+                (gen_name, taille, pos_x, pos_y),
+            )
+            imported_count += 1
+
+        conn.commit()
+        info["imported"] = imported_count
+    except Exception as e:
+        info["error"] = str(e)
 
     conn.close()
-    if imported_count > 0:
-        push_db_to_github(f"Import {imported_count} réglages cartes depuis Excel [via Soccer FFL]")
-    return imported_count
+    if info["imported"] > 0:
+        push_db_to_github(f"Import {info['imported']} générations depuis Excel [via Soccer FFL]")
+    return info
 
 
 def _import_excel_if_empty(conn: sqlite3.Connection) -> bool:
@@ -316,7 +360,7 @@ def _import_excel_if_empty(conn: sqlite3.Connection) -> bool:
     if imported_any:
         conn.commit()
 
-    if import_cards_config_excel(force_overwrite=False) > 0:
+    if import_generations_config_excel(force_overwrite=False)["imported"] > 0:
         imported_any = True
 
     return imported_any
