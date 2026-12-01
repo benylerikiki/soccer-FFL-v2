@@ -52,13 +52,33 @@ if os.path.exists(DEFAULT_FONT_PATH):
 init_database()
 
 
+# --- AFFICHAGE SÉCURISÉ DES IMAGES ---
+def safe_display_photo(image_path: str, caption: str = None, width: int = 100) -> bool:
+    if not image_path or not os.path.exists(image_path):
+        st.warning(f"⚠️ Fichier introuvable : `{image_path}`")
+        return False
+    try:
+        with Image.open(image_path) as test_img:
+            test_img.verify()
+        with Image.open(image_path) as img:
+            img.load()
+            st.image(img.convert("RGBA"), caption=caption, width=width)
+        return True
+    except Exception as e:
+        st.error(f"⚠️ Image corrompue ou illisible (`{os.path.basename(image_path)}`) : {e}")
+        return False
+
+
 # --- GESTION DES MINIATURES DE PRÉVISUALISATION (100px) ---
 def resize_and_save_preview(source_path, target_dir=CARTE_FUT_PREV_DIR, target_width=100):
     try:
         filename = os.path.basename(source_path)
         target_path = os.path.join(target_dir, filename)
         if not os.path.exists(target_path):
+            with Image.open(source_path) as test_img:
+                test_img.verify()
             with Image.open(source_path) as img:
+                img.load()
                 w_percent = (target_width / float(img.size[0]))
                 h_size = int(float(img.size[1]) * float(w_percent))
                 img_resized = img.resize((target_width, h_size), Image.Resampling.LANCZOS)
@@ -183,7 +203,9 @@ sync_all_previews()
 app_icon = "⚽"
 if os.path.exists(LOGO_PATH):
     try:
-        app_icon = Image.open(LOGO_PATH)
+        with Image.open(LOGO_PATH) as test_logo:
+            test_logo.verify()
+        app_icon = Image.open(LOGO_PATH).convert("RGBA")
     except Exception:
         app_icon = "⚽"
 
@@ -391,7 +413,11 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
             else:
                 size_pct, pos_x_pct, pos_y_pct = get_card_photo_params(card_path)
 
+            with Image.open(photo_path) as test_p:
+                test_p.verify()
+
             with Image.open(photo_path).convert("RGBA") as photo_img:
+                photo_img.load()
                 p_w, p_h = photo_img.size
                 target_w = max(10, int(w * (size_pct / 100.0)))
                 scale = target_w / p_w
@@ -639,7 +665,7 @@ def compute_teams(players_list, j1, j2, force_t1_names, force_t2_names):
 col_logo, col_title, col_home = st.columns([1, 5, 1])
 with col_logo:
     if os.path.exists(LOGO_PATH):
-        st.image(LOGO_PATH, width=80)
+        safe_display_photo(LOGO_PATH, width=80)
     else:
         st.title("⚽")
 with col_title:
@@ -1153,6 +1179,16 @@ with tab2:
             uploaded_raw_file = st.file_uploader("Sélectionner la photo (PNG / JPG) :", type=["png", "jpg", "jpeg"], key="upload_raw_photo_file")
 
             if uploaded_raw_file and st.button("📤 Enregistrer et lier la photo", type="primary"):
+                photo_bytes = uploaded_raw_file.getvalue()
+                try:
+                    with Image.open(io.BytesIO(photo_bytes)) as check_img:
+                        check_img.verify()
+                    with Image.open(io.BytesIO(photo_bytes)) as check_img_load:
+                        check_img_load.load()
+                except Exception as e:
+                    st.error(f"❌ Fichier image invalide ou corrompu : {e}")
+                    st.stop()
+
                 clean_target_name = re.sub(r'^joker\s+', '', selected_player_to_photo.strip().lower())
                 file_id = get_player_id(clean_target_name)
                 ext = os.path.splitext(uploaded_raw_file.name)[1].lower()
@@ -1162,7 +1198,6 @@ with tab2:
                 new_filename = f"{file_id}{ext}"
                 target_photo_path = os.path.join(PHOTO_JOUEUR_DIR, new_filename)
 
-                photo_bytes = uploaded_raw_file.getvalue()
                 with open(target_photo_path, "wb") as f:
                     f.write(photo_bytes)
 
@@ -1190,7 +1225,7 @@ with tab2:
                 for idx_ph, p_file in enumerate(existing_photos):
                     with p_cols[idx_ph % 3]:
                         full_path = os.path.join(PHOTO_JOUEUR_DIR, p_file)
-                        st.image(full_path, caption=p_file, width=100)
+                        safe_display_photo(full_path, caption=p_file, width=100)
 
                         matched_player = "Aucun"
                         for p in reg_list:
