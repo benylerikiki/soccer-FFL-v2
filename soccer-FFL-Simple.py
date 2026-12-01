@@ -16,14 +16,17 @@ from db_sync import (
     DEFAULT_PHOTO_SIZE_PCT,
     DEFAULT_PHOTO_X_PCT,
     DEFAULT_PHOTO_Y_PCT,
+    import_cards_config_excel,
     init_database,
     insert_history_match,
     load_cards_config_df,
+    load_generations_config_df,
     load_history_df,
     load_jokers_df,
     load_players_df,
     push_db_to_github,
     save_cards_config_df,
+    save_generations_config_df,
     save_jokers_df,
     save_players_df,
     text_to_score,
@@ -143,7 +146,6 @@ def get_available_cards_list():
 
 
 def pick_distinct_cards(pool_cards: list, fallback_cards: list = None, count: int = 3) -> list:
-    """Tire jusqu'à `count` cartes distinctes en privilégiant `pool_cards`."""
     unique_pool = []
     for c in (pool_cards or []):
         if c and os.path.exists(c) and c not in unique_pool:
@@ -181,6 +183,8 @@ def get_preview_card_path(full_card_path):
 
 def get_card_photo_params(card_path):
     card_name = os.path.basename(card_path)
+
+    # 1. Réglage individuel prioritaire si la carte a été modifiée spécifiquement
     cfg_df = st.session_state.get('cards_config_df')
     if cfg_df is not None and not cfg_df.empty and "Carte" in cfg_df.columns:
         match = cfg_df[cfg_df["Carte"] == card_name]
@@ -191,6 +195,21 @@ def get_card_photo_params(card_path):
                 float(row.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
                 float(row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
             )
+
+    # 2. Réglage par défaut de la génération entière
+    gen_name = get_card_generation(card_path).lower()
+    gen_df = st.session_state.get('generations_config_df')
+    if gen_df is not None and not gen_df.empty and "Génération" in gen_df.columns:
+        g_match = gen_df[gen_df["Génération"].str.lower() == gen_name]
+        if not g_match.empty:
+            g_row = g_match.iloc[0]
+            return (
+                float(g_row.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
+                float(g_row.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
+                float(g_row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
+            )
+
+    # 3. Valeurs par défaut globales
     return float(DEFAULT_PHOTO_SIZE_PCT), float(DEFAULT_PHOTO_X_PCT), float(DEFAULT_PHOTO_Y_PCT)
 
 
@@ -259,6 +278,9 @@ if 'jokers_editor_version' not in st.session_state:
 if 'cards_cfg_editor_version' not in st.session_state:
     st.session_state['cards_cfg_editor_version'] = 0
 
+if 'gen_cfg_editor_version' not in st.session_state:
+    st.session_state['gen_cfg_editor_version'] = 0
+
 if 'auto_selected' not in st.session_state:
     st.session_state.auto_selected = set()
 
@@ -282,6 +304,9 @@ if 'jokers_db' not in st.session_state:
 
 if 'cards_config_df' not in st.session_state:
     st.session_state.cards_config_df = load_cards_config_df()
+
+if 'generations_config_df' not in st.session_state:
+    st.session_state.generations_config_df = load_generations_config_df()
 
 NUMERIC_OPTIONS = list(range(1, 11))
 
@@ -955,7 +980,6 @@ with tab1:
             'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
         }
 
-    # --- APERÇU DES 3 CARTES AVANT GÉNÉRATION ---
     if main_override_cards:
         st.markdown("**👁️ Aperçu des cartes sélectionnées :**")
         prev_sample_name = all_match_names[0] if all_match_names else "Antho"
@@ -1104,96 +1128,183 @@ with tab_font:
                 st.info("Introuvable")
 
 # ==========================================
-# 📐 TAB CALIBRAGE CARTES (TAILLE & POSITION DES PHOTOS)
+# 📐 TAB CALIBRAGE CARTES (GÉNÉRATION DÉFAUT + EXCEPTION CARTE)
 # ==========================================
 with tab_calib:
-    st.header("📐 Calibrage de la Taille et Position des Photos")
-    st.caption("Toutes les photos sont au ratio 1:1 (1792 × 1792) : la hauteur s'ajuste automatiquement à la largeur choisie.")
+    st.header("📐 Calibrage par Génération (Défaut) & Exception par Carte")
+    st.caption("Priorité automatique : **Réglage individuel de la carte** > **Réglage de la génération entière** > **Défaut (82 / 50 / 35)**.")
 
     calib_cards = get_available_cards_list()
+    generations_map = {}
+    for cp in calib_cards:
+        generations_map.setdefault(get_card_generation(cp), []).append(cp)
+    gen_list = sorted(generations_map.keys())
+
     reg_list_cal = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
     jok_list_cal = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
     all_names_cal = sorted(list(set(reg_list_cal + jok_list_cal)))
-
     players_with_photo = [n for n in all_names_cal if get_player_photo_path(n)]
     sample_options = players_with_photo if players_with_photo else (all_names_cal if all_names_cal else ["Antho"])
 
-    col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
+    mode_calib = st.radio(
+        "Niveau de calibrage :",
+        ["🧬 Par Génération entière (défaut)", "🃏 Carte individuelle (exception / correction)"],
+        horizontal=True,
+        key="calib_level_mode"
+    )
 
-    with col_cal_ctrl:
-        selected_calib_card = st.selectbox(
-            "Carte FUT à calibrer :",
-            options=calib_cards,
-            format_func=lambda p: os.path.basename(p),
-            key="calib_card_select"
-        )
-        selected_calib_player = st.selectbox(
-            "Portrait témoin pour l'aperçu :",
-            options=sample_options,
-            key="calib_player_select"
-        )
+    if mode_calib.startswith("🧬"):
+        col_g_ctrl, col_g_prev = st.columns([1.2, 1])
+        with col_g_ctrl:
+            selected_gen_cal = st.selectbox("Génération à calibrer :", options=gen_list, key="calib_gen_select")
+            sample_card_for_gen = generations_map[selected_gen_cal][0]
+            selected_gen_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_gen_player")
 
-        card_basename = os.path.basename(selected_calib_card)
-        if st.session_state.get("calib_loaded_card") != card_basename:
-            cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
-            st.session_state["calib_loaded_card"] = card_basename
-            st.session_state["calib_slider_size"] = int(round(cur_size))
-            st.session_state["calib_slider_x"] = int(round(cur_x))
-            st.session_state["calib_slider_y"] = int(round(cur_y))
-
-        cal_size = st.slider("Taille du portrait (% de la largeur de la carte) :", min_value=30, max_value=140, key="calib_slider_size")
-        cal_x = st.slider("Position horizontale X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
-        cal_y = st.slider("Position verticale Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
-
-        c_btn1, c_btn2 = st.columns(2)
-        with c_btn1:
-            if st.button("💾 Enregistrer pour cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
-                cfg_df = st.session_state.cards_config_df.copy()
-                new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
-                if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
-                    idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
-                    for k, v in new_entry.items():
-                        cfg_df.loc[idx, k] = v
+            if st.session_state.get("calib_loaded_gen") != selected_gen_cal:
+                gen_df = st.session_state.generations_config_df
+                found_row = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()] if not gen_df.empty else pd.DataFrame()
+                if not found_row.empty:
+                    r0 = found_row.iloc[0]
+                    g_sz, g_x, g_y = float(r0["Taille (%)"]), float(r0["Pos_X (%)"]), float(r0["Pos_Y (%)"])
                 else:
-                    cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+                    g_sz, g_x, g_y = DEFAULT_PHOTO_SIZE_PCT, DEFAULT_PHOTO_X_PCT, DEFAULT_PHOTO_Y_PCT
+                st.session_state["calib_loaded_gen"] = selected_gen_cal
+                st.session_state["gen_slider_size"] = int(round(g_sz))
+                st.session_state["gen_slider_x"] = int(round(g_x))
+                st.session_state["gen_slider_y"] = int(round(g_y))
 
-                st.session_state.cards_config_df = cfg_df
-                save_cards_config_df(cfg_df)
-                st.session_state.cards_cfg_editor_version += 1
-                st.success(f"✅ Réglage enregistré dans `soccer_ffl.db` pour **{card_basename}** !")
+            g_cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="gen_slider_size")
+            g_cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="gen_slider_x")
+            g_cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="gen_slider_y")
+
+            if st.button("💾 Enregistrer calibrage de la génération", type="primary", use_container_width=True, key="btn_save_gen_calib"):
+                gen_df = st.session_state.generations_config_df.copy()
+                new_g = {"Génération": selected_gen_cal, "Taille (%)": g_cal_size, "Pos_X (%)": g_cal_x, "Pos_Y (%)": g_cal_y}
+                if not gen_df.empty and selected_gen_cal.lower() in gen_df["Génération"].str.lower().values:
+                    idx = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()].index[0]
+                    for k, v in new_g.items():
+                        gen_df.loc[idx, k] = v
+                else:
+                    gen_df = pd.concat([gen_df, pd.DataFrame([new_g])], ignore_index=True)
+
+                st.session_state.generations_config_df = gen_df
+                save_generations_config_df(gen_df)
+                st.session_state.gen_cfg_editor_version += 1
+                st.success(f"✅ Calibrage enregistré pour toute la génération **{selected_gen_cal}** !")
                 st.rerun()
 
-        with c_btn2:
-            if st.button("📋 Appliquer à TOUTES les cartes", use_container_width=True, key="btn_save_all_calib"):
-                all_rows = [
-                    {"Carte": os.path.basename(cp), "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
-                    for cp in calib_cards
-                ]
-                cfg_df = pd.DataFrame(all_rows)
-                st.session_state.cards_config_df = cfg_df
-                save_cards_config_df(cfg_df)
-                st.session_state.cards_cfg_editor_version += 1
-                st.success(f"✅ Réglage appliqué aux **{len(all_rows)} cartes** dans `soccer_ffl.db` !")
-                st.rerun()
+        with col_g_prev:
+            st.caption(f"**Aperçu génération `{selected_gen_cal}`** (`{os.path.basename(sample_card_for_gen)}`)")
+            img_g_prev = create_player_card(
+                sample_card_for_gen,
+                selected_gen_player,
+                is_custom_fut=False,
+                override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
+                override_photo_params=(g_cal_size, g_cal_x, g_cal_y),
+            )
+            if img_g_prev:
+                st.image(img_g_prev, width=220)
 
-    with col_cal_prev:
-        st.caption(f"**Aperçu temps réel ({card_basename})**")
-        if os.path.exists(selected_calib_card):
-            preview_font_path = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
+    else:
+        col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
+        with col_cal_ctrl:
+            selected_calib_card = st.selectbox(
+                "Carte individuelle à ajuster :",
+                options=calib_cards,
+                format_func=lambda p: f"{os.path.basename(p)} [{get_card_generation(p)}]",
+                key="calib_card_select"
+            )
+            selected_calib_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_player_select")
+
+            card_basename = os.path.basename(selected_calib_card)
+            has_individual_override = (
+                not st.session_state.cards_config_df.empty
+                and "Carte" in st.session_state.cards_config_df.columns
+                and card_basename in st.session_state.cards_config_df["Carte"].values
+            )
+            if has_individual_override:
+                st.info(f"🎯 **{card_basename}** possède un réglage individuel actif.")
+            else:
+                st.caption(f"🧬 **{card_basename}** utilise actuellement le réglage de la génération `{get_card_generation(selected_calib_card)}`.")
+
+            if st.session_state.get("calib_loaded_card") != card_basename:
+                cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
+                st.session_state["calib_loaded_card"] = card_basename
+                st.session_state["calib_slider_size"] = int(round(cur_size))
+                st.session_state["calib_slider_x"] = int(round(cur_x))
+                st.session_state["calib_slider_y"] = int(round(cur_y))
+
+            cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="calib_slider_size")
+            cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
+            cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
+
+            c_btn1, c_btn2 = st.columns(2)
+            with c_btn1:
+                if st.button("💾 Enregistrer cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
+                    cfg_df = st.session_state.cards_config_df.copy()
+                    new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                    if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
+                        idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
+                        for k, v in new_entry.items():
+                            cfg_df.loc[idx, k] = v
+                    else:
+                        cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+
+                    st.session_state.cards_config_df = cfg_df
+                    save_cards_config_df(cfg_df)
+                    st.session_state.cards_cfg_editor_version += 1
+                    st.success(f"✅ Réglage individuel enregistré pour **{card_basename}** !")
+                    st.rerun()
+
+            with c_btn2:
+                if st.button("↩️ Retour génération", use_container_width=True, disabled=not has_individual_override, key="btn_reset_single_calib"):
+                    cfg_df = st.session_state.cards_config_df.copy()
+                    cfg_df = cfg_df[cfg_df["Carte"] != card_basename].reset_index(drop=True)
+                    st.session_state.cards_config_df = cfg_df
+                    st.session_state.pop("calib_loaded_card", None)
+                    save_cards_config_df(cfg_df)
+                    st.session_state.cards_cfg_editor_version += 1
+                    st.success(f"✅ Exception supprimée pour **{card_basename}** (retour à la génération).")
+                    st.rerun()
+
+        with col_cal_prev:
+            st.caption(f"**Aperçu temps réel ({card_basename})**")
             calib_preview_img = create_player_card(
                 selected_calib_card,
                 selected_calib_player,
                 is_custom_fut=False,
-                override_font_path=preview_font_path,
+                override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
                 override_photo_params=(cal_size, cal_x, cal_y)
             )
             if calib_preview_img:
                 st.image(calib_preview_img, width=220)
-            else:
-                st.warning("Erreur de rendu")
 
     st.write("---")
-    st.subheader("🗄️ Table SQLite des réglages par carte")
+    if os.path.exists("database_cartes_config.xlsx"):
+        if st.button("📥 Forcer la réimportation de `database_cartes_config.xlsx`", key="btn_reimport_cards_xlsx"):
+            nb_imp = import_cards_config_excel(force_overwrite=True)
+            st.session_state.cards_config_df = load_cards_config_df()
+            st.session_state.pop("calib_loaded_card", None)
+            st.session_state.cards_cfg_editor_version += 1
+            st.success(f"✅ {nb_imp} ligne(s) importée(s) depuis `database_cartes_config.xlsx` !")
+            st.rerun()
+
+    st.subheader("🧬 Table SQLite — Réglages par Génération (Défaut)")
+    edited_gen_df = st.data_editor(
+        st.session_state.generations_config_df,
+        num_rows="dynamic",
+        hide_index=True,
+        use_container_width=True,
+        key=f"editor_gen_cfg_{st.session_state.gen_cfg_editor_version}"
+    )
+    if st.button("💾 Enregistrer les générations", key="btn_save_gen_table"):
+        st.session_state.generations_config_df = edited_gen_df
+        st.session_state.pop("calib_loaded_gen", None)
+        save_generations_config_df(edited_gen_df)
+        st.success("✅ Table `generation_config` sauvegardée !")
+        st.rerun()
+
+    st.subheader("🃏 Table SQLite — Exceptions Individuelles par Carte")
     edited_cfg_df = st.data_editor(
         st.session_state.cards_config_df,
         num_rows="dynamic",
@@ -1201,11 +1312,11 @@ with tab_calib:
         use_container_width=True,
         key=f"editor_cards_cfg_{st.session_state.cards_cfg_editor_version}"
     )
-    if st.button("💾 Enregistrer les modifications du tableau", key="btn_save_cfg_table"):
+    if st.button("💾 Enregistrer les exceptions cartes", key="btn_save_cfg_table"):
         st.session_state.cards_config_df = edited_cfg_df
         st.session_state.pop("calib_loaded_card", None)
         save_cards_config_df(edited_cfg_df)
-        st.success("✅ Table `cartes_config` sauvegardée et synchronisée sur GitHub !")
+        st.success("✅ Table `cartes_config` sauvegardée !")
         st.rerun()
 
 # ==========================================
