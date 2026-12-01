@@ -16,7 +16,7 @@ from db_sync import (
     DEFAULT_PHOTO_SIZE_PCT,
     DEFAULT_PHOTO_X_PCT,
     DEFAULT_PHOTO_Y_PCT,
-    import_cards_config_excel,
+    import_generations_config_excel,
     init_database,
     insert_history_match,
     load_cards_config_df,
@@ -1280,14 +1280,25 @@ with tab_calib:
                 st.image(calib_preview_img, width=220)
 
     st.write("---")
-    if os.path.exists("database_cartes_config.xlsx"):
-        if st.button("📥 Forcer la réimportation de `database_cartes_config.xlsx`", key="btn_reimport_cards_xlsx"):
-            nb_imp = import_cards_config_excel(force_overwrite=True)
-            st.session_state.cards_config_df = load_cards_config_df()
-            st.session_state.pop("calib_loaded_card", None)
-            st.session_state.cards_cfg_editor_version += 1
-            st.success(f"✅ {nb_imp} ligne(s) importée(s) depuis `database_cartes_config.xlsx` !")
-            st.rerun()
+    if st.button("📥 Forcer la réimportation de `database_cartes_config.xlsx`", key="btn_reimport_cards_xlsx"):
+        res_imp = import_generations_config_excel(force_overwrite=True)
+        st.session_state["last_reimport_info"] = res_imp
+        st.session_state.generations_config_df = load_generations_config_df()
+        st.session_state.pop("calib_loaded_gen", None)
+        st.session_state.gen_cfg_editor_version += 1
+        st.rerun()
+
+    if "last_reimport_info" in st.session_state:
+        info = st.session_state["last_reimport_info"]
+        if info.get("error"):
+            st.error(f"⚠️ Réimportation : {info['error']} (Colonnes vues : `{info.get('columns')}`)")
+        elif info.get("imported", 0) > 0:
+            st.success(f"✅ {info['imported']} génération(s) importée(s) depuis `database_cartes_config.xlsx` !")
+        else:
+            st.warning(
+                f"⚠️ 0 ligne importée (Fichier présent : `{info.get('exists')}`, "
+                f"Colonnes détectées : `{info.get('columns')}`)."
+            )
 
     st.subheader("🧬 Table SQLite — Réglages par Génération (Défaut)")
     edited_gen_df = st.data_editor(
