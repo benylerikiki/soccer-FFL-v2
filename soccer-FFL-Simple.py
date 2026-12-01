@@ -9,21 +9,31 @@ import io
 import itertools
 import re
 import base64
-import random
 from datetime import datetime
-from github import Github, GithubException
+
+from db_sync import (
+    DEFAULT_PHOTO_SIZE_PCT,
+    DEFAULT_PHOTO_X_PCT,
+    DEFAULT_PHOTO_Y_PCT,
+    init_database,
+    insert_history_match,
+    load_cards_config_df,
+    load_history_df,
+    load_jokers_df,
+    load_players_df,
+    push_db_to_github,
+    save_cards_config_df,
+    save_jokers_df,
+    save_players_df,
+    text_to_score,
+)
 
 # Fichiers et dossiers requis
-DATA_FILE = 'database_joueurs_v2.xlsx'       
-BACKUP_FILE = 'database_joueurs_v2_backup.xlsx'
-JOKERS_FILE = 'database_jokers.xlsx'
-HISTORY_FILE = 'database_historique.xlsx'
-CARDS_CONFIG_FILE = 'database_cartes_config.xlsx'
 DEFAULT_FONT_PATH = 'FootballAttack.otf'
 LOGO_PATH = 'icon_ffl.png'
 IMAGE_PATH = 'Intro.jpeg'
 FUT_CARDS_DIR = 'cards_fut'
-CARTE_FUT_DIR = 'carte_fut'  
+CARTE_FUT_DIR = 'carte_fut'
 CARTE_FUT_PREV_DIR = 'cartes_fut_prev'
 PHOTO_JOUEUR_DIR = 'photo_joueur'
 FONTS_DIR = 'fonts'
@@ -38,6 +48,9 @@ if os.path.exists(DEFAULT_FONT_PATH):
     dest_default = os.path.join(FONTS_DIR, DEFAULT_FONT_PATH)
     if not os.path.exists(dest_default):
         shutil.copyfile(DEFAULT_FONT_PATH, dest_default)
+
+init_database()
+
 
 # --- GESTION DES MINIATURES DE PRÉVISUALISATION (100px) ---
 def resize_and_save_preview(source_path, target_dir=CARTE_FUT_PREV_DIR, target_width=100):
@@ -54,6 +67,7 @@ def resize_and_save_preview(source_path, target_dir=CARTE_FUT_PREV_DIR, target_w
     except Exception:
         return source_path
 
+
 def sync_all_previews():
     if os.path.exists(CARTE_FUT_DIR):
         for f in os.listdir(CARTE_FUT_DIR):
@@ -63,17 +77,19 @@ def sync_all_previews():
         if os.path.exists(default_c):
             resize_and_save_preview(default_c)
 
+
 # --- GESTION DES JOUEURS & PHOTOS ---
 def get_player_id(player_name: str) -> str:
     clean = re.sub(r'[^a-zA-Z0-9]', '_', str(player_name).strip().lower())
     return re.sub(r'_+', '_', clean).strip('_')
+
 
 def get_player_photo_path(player_name: str) -> str:
     if not player_name:
         return None
     clean_name = re.sub(r'^joker\s+', '', str(player_name).strip().lower())
     pid = get_player_id(clean_name)
-    
+
     for ext in ['.png', '.jpg', '.jpeg']:
         path = os.path.join(PHOTO_JOUEUR_DIR, f"{pid}{ext}")
         if os.path.exists(path):
@@ -83,13 +99,6 @@ def get_player_photo_path(player_name: str) -> str:
             return path_raw
     return None
 
-def text_to_score(val):
-    if pd.isna(val):
-        return 5
-    match = re.search(r'\d+', str(val))
-    if match:
-        return max(1, min(10, int(match.group())))
-    return 5
 
 def get_card_generation(filename):
     base = os.path.basename(filename).lower()
@@ -98,6 +107,7 @@ def get_card_generation(filename):
         return match.group(1)
     parts = re.split(r'[-_]', base)
     return parts[0] if len(parts) > 0 else 'default'
+
 
 def get_available_cards_list():
     available_cards = []
@@ -110,28 +120,6 @@ def get_available_cards_list():
         available_cards = ['card_blue.png', 'card_red.png', 'card_yellow.png']
     return available_cards
 
-def get_cards_grouped_by_generation():
-    generations = {}
-    for c_path in get_available_cards_list():
-        gen = get_card_generation(c_path)
-        generations.setdefault(gen, []).append(c_path)
-    return generations
-
-def get_available_fonts_list():
-    fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
-    if DEFAULT_FONT_PATH not in fonts:
-        fonts.append(DEFAULT_FONT_PATH)
-    return sorted(list(set(fonts)))
-
-def resolve_font_path(font_filename):
-    if not font_filename:
-        return st.session_state.get('active_font_path') or DEFAULT_FONT_PATH
-    in_fonts = os.path.join(FONTS_DIR, font_filename)
-    if os.path.exists(in_fonts):
-        return in_fonts
-    if os.path.exists(font_filename):
-        return font_filename
-    return DEFAULT_FONT_PATH
 
 def get_preview_card_path(full_card_path):
     filename = os.path.basename(full_card_path)
@@ -141,6 +129,53 @@ def get_preview_card_path(full_card_path):
     elif os.path.exists(full_card_path):
         return resize_and_save_preview(full_card_path)
     return full_card_path
+
+
+def get_card_photo_params(card_path):
+    card_name = os.path.basename(card_path)
+    cfg_df = st.session_state.get('cards_config_df')
+    if cfg_df is not None and not cfg_df.empty and "Carte" in cfg_df.columns:
+        match = cfg_df[cfg_df["Carte"] == card_name]
+        if not match.empty:
+            row = match.iloc[0]
+            return (
+                float(row.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
+                float(row.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
+                float(row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
+            )
+    return float(DEFAULT_PHOTO_SIZE_PCT), float(DEFAULT_PHOTO_X_PCT), float(DEFAULT_PHOTO_Y_PCT)
+
+
+def save_match_to_history(df_t1, df_t2):
+    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    t1_names = ", ".join(df_t1["Nom du Joueur"].tolist())
+    t2_names = ", ".join(df_t2["Nom du Joueur"].tolist())
+
+    t1_stats = (
+        int(df_t1['Attaque'].apply(text_to_score).sum()),
+        int(df_t1['Défense'].apply(text_to_score).sum()),
+        int(df_t1['Gardien'].apply(text_to_score).sum()),
+        int(df_t1['Collectif'].apply(text_to_score).sum()),
+    )
+    t2_stats = (
+        int(df_t2['Attaque'].apply(text_to_score).sum()),
+        int(df_t2['Défense'].apply(text_to_score).sum()),
+        int(df_t2['Gardien'].apply(text_to_score).sum()),
+        int(df_t2['Collectif'].apply(text_to_score).sum()),
+    )
+
+    match_id = f"Match_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+    insert_history_match(
+        match_id=match_id,
+        now_str=now_str,
+        t1_names=t1_names,
+        t1_stats=t1_stats,
+        t2_names=t2_names,
+        t2_stats=t2_stats,
+        team1_json=df_t1.to_json(orient="records"),
+        team2_json=df_t2.to_json(orient="records"),
+    )
+
 
 sync_all_previews()
 
@@ -153,9 +188,9 @@ if os.path.exists(LOGO_PATH):
         app_icon = "⚽"
 
 st.set_page_config(
-    page_title="Soccer FFL Kompo", 
-    page_icon=app_icon, 
-    layout="wide"
+    page_title="Soccer FFL Kompo",
+    page_icon=app_icon,
+    layout="wide",
 )
 
 # --- INITIALISATION SÉCURISÉE DES ÉTATS ---
@@ -189,252 +224,16 @@ if 'active_font_path' not in st.session_state:
     else:
         st.session_state['active_font_path'] = None
 
-NUMERIC_OPTIONS = list(range(1, 11))
-
-# --- GESTION GITHUB ---
-def push_file_to_github(file_path: str, content_bytes: bytes, commit_message: str) -> bool:
-    token = st.secrets.get("GITHUB_TOKEN")
-    repo_name = st.secrets.get("GITHUB_REPO")
-    branch = st.secrets.get("GITHUB_BRANCH", "main")
-
-    if not token or not repo_name:
-        return False
-
-    try:
-        g = Github(token)
-        repo = g.get_repo(repo_name)
-        try:
-            file_content = repo.get_contents(file_path, ref=branch)
-            repo.update_file(
-                path=file_content.path,
-                message=commit_message,
-                content=content_bytes,
-                sha=file_content.sha,
-                branch=branch
-            )
-        except GithubException as ge:
-            if ge.status == 404:
-                repo.create_file(
-                    path=file_path,
-                    message=commit_message,
-                    content=content_bytes,
-                    branch=branch
-                )
-            else:
-                raise ge
-        return True
-    except Exception as e:
-        st.error(f"❌ Erreur synchronisation GitHub ({file_path}) : {e}")
-        return False
-
-# --- CHARGEMENT / SAUVEGARDE CALIBRAGE PAR GÉNÉRATION FUT / FC ---
-DEFAULT_PHOTO_SIZE_PCT = 82
-DEFAULT_PHOTO_X_PCT = 50
-DEFAULT_PHOTO_Y_PCT = 35
-
-def load_cards_config():
-    cols = ["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]
-    if os.path.exists(CARDS_CONFIG_FILE):
-        try:
-            df = pd.read_excel(CARDS_CONFIG_FILE)
-            if "Génération" not in df.columns and "Carte" in df.columns:
-                df["Génération"] = df["Carte"].apply(get_card_generation)
-                df = df.groupby("Génération", as_index=False).first()
-            for c in cols:
-                if c not in df.columns:
-                    df[c] = DEFAULT_PHOTO_SIZE_PCT if c == "Taille (%)" else (DEFAULT_PHOTO_X_PCT if c == "Pos_X (%)" else DEFAULT_PHOTO_Y_PCT)
-            return df[cols]
-        except Exception:
-            pass
-    return pd.DataFrame(columns=cols)
-
-def save_cards_config(df):
-    clean_df = df.copy()
-    clean_df.to_excel(CARDS_CONFIG_FILE, index=False)
-
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-        clean_df.to_excel(writer, index=False)
-    buffer.seek(0)
-
-    push_file_to_github(CARDS_CONFIG_FILE, buffer.getvalue(), "Mise à jour calibrage par génération FUT/FC [via Soccer FFL]")
-
-def get_generation_photo_params(gen_name):
-    cfg_df = st.session_state.get('cards_config_df')
-    if cfg_df is not None and not cfg_df.empty and "Génération" in cfg_df.columns:
-        match = cfg_df[cfg_df["Génération"].astype(str) == str(gen_name)]
-        if not match.empty:
-            row = match.iloc[0]
-            return (
-                float(row.get("Taille (%)", DEFAULT_PHOTO_SIZE_PCT)),
-                float(row.get("Pos_X (%)", DEFAULT_PHOTO_X_PCT)),
-                float(row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
-            )
-    return float(DEFAULT_PHOTO_SIZE_PCT), float(DEFAULT_PHOTO_X_PCT), float(DEFAULT_PHOTO_Y_PCT)
-
-def get_card_photo_params(card_path):
-    gen_name = get_card_generation(card_path)
-    return get_generation_photo_params(gen_name)
-
-# --- CHARGEMENT / SAUVEGARDE BASE JOUEURS ---
-def load_data():
-    if os.path.exists(DATA_FILE):
-        try: 
-            df = pd.read_excel(DATA_FILE)
-            if "Surnoms" not in df.columns:
-                df["Surnoms"] = ""
-            if "Gardien" not in df.columns:
-                df["Gardien"] = 1
-            if "Photo" not in df.columns:
-                df["Photo"] = ""
-                
-            df["Surnoms"] = df["Surnoms"].fillna("").astype(str)
-            df["Photo"] = df["Photo"].fillna("").astype(str)
-            
-            for col in ["Attaque", "Défense", "Gardien", "Collectif"]:
-                if col in df.columns:
-                    df[col] = df[col].apply(text_to_score)
-                else:
-                    df[col] = 1 if col == "Gardien" else 5
-                    
-            ordered_cols = ["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif", "Surnoms", "Photo"]
-            existing = [c for c in ordered_cols if c in df.columns]
-            return df[existing]
-        except Exception as e: 
-            st.error(f"Erreur lors de la lecture de {DATA_FILE} : {e}")
-            
-    return pd.DataFrame({
-        "Nom du Joueur": ["Antho", "Cyril V", "Apou", "Benoit", "Nico P", "Mouyss", "Cédric", "Nico M", "David", "Cyril L"],
-        "Attaque": [9, 5, 7, 9, 5, 7, 3, 7, 5, 3],
-        "Défense": [5, 9, 5, 3, 9, 3, 9, 5, 7, 7],
-        "Gardien": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
-        "Collectif": [7, 9, 7, 5, 7, 5, 7, 5, 5, 5],
-        "Surnoms": ["", "Cyril", "", "beny", "nicop, nico", "mouys", "", "nicom, nico", "Dav, dimeh", "Cyril"],
-        "Photo": ["", "", "", "", "", "", "", "", "", ""]
-    })
-
-def save_data(df):
-    if os.path.exists(DATA_FILE):
-        try:
-            shutil.copyfile(DATA_FILE, BACKUP_FILE)
-        except Exception as e:
-            st.warning(f"⚠️ Impossible de créer le backup : {e}")
-
-    clean_df = df.copy()
-    if "Note Globale" in clean_df.columns:
-        clean_df = clean_df.drop(columns=["Note Globale"])
-    if "is_joker" in clean_df.columns:
-        clean_df = clean_df.drop(columns=["is_joker"])
-        
-    for col in ["Attaque", "Défense", "Gardien", "Collectif"]:
-        if col in clean_df.columns:
-            clean_df[col] = clean_df[col].apply(text_to_score)
-            
-    ordered_cols = ["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif", "Surnoms", "Photo"]
-    existing_cols = [c for c in ordered_cols if c in clean_df.columns]
-    other_cols = [c for c in clean_df.columns if c not in ordered_cols]
-    clean_df = clean_df[existing_cols + other_cols]
-    
-    clean_df.to_excel(DATA_FILE, index=False)
-
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-        clean_df.to_excel(writer, index=False)
-    buffer.seek(0)
-
-    push_file_to_github(DATA_FILE, buffer.getvalue(), "Mise à jour base joueurs [via Soccer FFL]")
-
-# --- CHARGEMENT / SAUVEGARDE BASE JOKERS ---
-def load_jokers_db():
-    if os.path.exists(JOKERS_FILE):
-        try:
-            df = pd.read_excel(JOKERS_FILE)
-            if "Photo" not in df.columns:
-                df["Photo"] = ""
-            df["Photo"] = df["Photo"].fillna("").astype(str)
-            for col in ["Attaque", "Défense", "Gardien", "Collectif", "Note Globale"]:
-                if col in df.columns:
-                    df[col] = df[col].apply(text_to_score)
-            return df
-        except Exception:
-            pass
-            
-    return pd.DataFrame(columns=["Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo"])
-
-def save_jokers_db(df):
-    clean_df = df.copy()
-    clean_df.to_excel(JOKERS_FILE, index=False)
-
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-        clean_df.to_excel(writer, index=False)
-    buffer.seek(0)
-
-    push_file_to_github(JOKERS_FILE, buffer.getvalue(), "Mise à jour base jokers [via Soccer FFL]")
-
-# --- CHARGEMENT / SAUVEGARDE HISTORIQUE ---
-def load_history_db():
-    if os.path.exists(HISTORY_FILE):
-        try:
-            return pd.read_excel(HISTORY_FILE)
-        except Exception:
-            pass
-    return pd.DataFrame(columns=[
-        "ID Match", "Date", 
-        "T1_Joueurs", "T1_Att", "T1_Def", "T1_Gk", "T1_Col",
-        "T2_Joueurs", "T2_Att", "T2_Def", "T2_Gk", "T2_Col",
-        "Team1_JSON", "Team2_JSON"
-    ])
-
-def save_match_to_history(df_t1, df_t2):
-    hist_df = load_history_db()
-    
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    t1_names = ", ".join(df_t1["Nom du Joueur"].tolist())
-    t2_names = ", ".join(df_t2["Nom du Joueur"].tolist())
-    
-    t1_att = df_t1['Attaque'].apply(text_to_score).sum()
-    t1_def = df_t1['Défense'].apply(text_to_score).sum()
-    t1_gk  = df_t1['Gardien'].apply(text_to_score).sum()
-    t1_col = df_t1['Collectif'].apply(text_to_score).sum()
-
-    t2_att = df_t2['Attaque'].apply(text_to_score).sum()
-    t2_def = df_t2['Défense'].apply(text_to_score).sum()
-    t2_gk  = df_t2['Gardien'].apply(text_to_score).sum()
-    t2_col = df_t2['Collectif'].apply(text_to_score).sum()
-
-    match_id = f"Match_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
-
-    new_row = pd.DataFrame([{
-        "ID Match": match_id,
-        "Date": now_str,
-        "T1_Joueurs": t1_names,
-        "T1_Att": t1_att, "T1_Def": t1_def, "T1_Gk": t1_gk, "T1_Col": t1_col,
-        "T2_Joueurs": t2_names,
-        "T2_Att": t2_att, "T2_Def": t2_def, "T2_Gk": t2_gk, "T2_Col": t2_col,
-        "Team1_JSON": df_t1.to_json(orient="records"),
-        "Team2_JSON": df_t2.to_json(orient="records")
-    }])
-
-    hist_df = pd.concat([new_row, hist_df], ignore_index=True)
-    if len(hist_df) > 100:
-        hist_df = hist_df.iloc[:100]
-
-    hist_df.to_excel(HISTORY_FILE, index=False)
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-        hist_df.to_excel(writer, index=False)
-    buffer.seek(0)
-    push_file_to_github(HISTORY_FILE, buffer.getvalue(), f"Ajout composition {now_str} à l'historique")
-
 if 'players_df' not in st.session_state:
-    st.session_state.players_df = load_data()
+    st.session_state.players_df = load_players_df()
 
 if 'jokers_db' not in st.session_state:
-    st.session_state.jokers_db = load_jokers_db()
+    st.session_state.jokers_db = load_jokers_df()
 
 if 'cards_config_df' not in st.session_state:
-    st.session_state.cards_config_df = load_cards_config()
+    st.session_state.cards_config_df = load_cards_config_df()
+
+NUMERIC_OPTIONS = list(range(1, 11))
 
 # ==========================================
 # 2. CSS & STYLES
@@ -443,7 +242,7 @@ if os.path.exists(LOGO_PATH):
     with open(LOGO_PATH, "rb") as f:
         icon_bytes = f.read()
     icon_b64 = base64.b64encode(icon_bytes).decode('utf-8')
-    
+
     pwa_javascript_fix = f"""
         <script>
             var link = document.querySelector("link[rel*='icon']") || document.createElement('link');
@@ -550,7 +349,7 @@ if st.session_state.get('show_landing', True):
         with open(IMAGE_PATH, "rb") as f:
             img_bytes = f.read()
         img_b64 = base64.b64encode(img_bytes).decode('utf-8')
-        
+
         st.markdown(
             f"""
             <div class="landing-card-container">
@@ -559,7 +358,7 @@ if st.session_state.get('show_landing', True):
                     <a class="landing-btn" href="?enter=true" target="_self">Entrez faire votre Kompo ⚽</a>
                 </div>
             </div>
-            """, 
+            """,
             unsafe_allow_html=True
         )
     else:
@@ -576,14 +375,14 @@ if st.session_state.get('show_landing', True):
 def create_player_card(card_path, player_name, is_custom_fut=False, override_font_path=None, override_photo_params=None):
     if not os.path.exists(card_path):
         return None
-    
+
     card_img = Image.open(card_path).convert("RGBA")
     if is_custom_fut:
         return card_img
 
     w, h = card_img.size
 
-    # --- 1. INCRUSTATION DU PORTRAIT (RATIO 1:1 CONSERVÉ + PARAMÈTRES GÉNÉRATION + CLIPPÉ SUR LA CARTE) ---
+    # --- 1. INCRUSTATION DU PORTRAIT (RATIO 1:1 CONSERVÉ + PARAMÈTRES SQLITE + CLIPPÉ) ---
     photo_path = get_player_photo_path(player_name)
     if photo_path and os.path.exists(photo_path):
         try:
@@ -623,16 +422,16 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
     y_pos = int(h * 0.74)
     font_size = max(20, int(w * 0.15))
     stroke_w = max(2, int(font_size * 0.07))
-    
+
     raw_name = player_name.strip()
     if raw_name.lower().startswith("joker"):
         parts = raw_name.split(maxsplit=1)
         lines = ["JOKER", parts[1].upper()] if len(parts) > 1 else ["JOKER"]
     else:
         lines = [raw_name.upper()]
-    
+
     used_font_path = override_font_path or st.session_state.get('active_font_path')
-    
+
     def load_font_obj(sz):
         if used_font_path and os.path.exists(used_font_path):
             try:
@@ -667,114 +466,40 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
         h1 = bbox1[3] - bbox1[1]
         w0 = bbox0[2] - bbox0[0]
         w1 = bbox1[2] - bbox1[0]
-        
+
         spacing = 4
         total_h = h0 + h1 + spacing
         start_y = y_pos - (total_h / 2)
-        
+
         draw.text(((w - w0) / 2, start_y), lines[0], fill="white", font=font, stroke_width=stroke_w, stroke_fill="black")
         draw.text(((w - w1) / 2, start_y + h0 + spacing), lines[1], fill="white", font=font, stroke_width=stroke_w, stroke_fill="black")
 
     return card_img
 
-def render_card_selector_ui(prefix_key, available_cards_list, generations_map):
-    """Composant réutilisable permettant de choisir manuellement ou aléatoirement (par génération) les cartes."""
-    mode = st.radio(
-        "Mode de sélection des cartes :",
-        ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"],
-        key=f"{prefix_key}_mode_select"
-    )
-    rand_state_key = f"{prefix_key}_random_cards"
 
-    if mode == "Manuel (Équipe par Équipe)":
-        mc_t1 = st.selectbox(
-            "Carte Équipe 1 :",
-            options=available_cards_list,
-            format_func=lambda p: os.path.basename(p),
-            key=f"{prefix_key}_sel_t1_card"
-        )
-        mc_t2 = st.selectbox(
-            "Carte Équipe 2 :",
-            options=available_cards_list,
-            format_func=lambda p: os.path.basename(p),
-            key=f"{prefix_key}_sel_t2_card"
-        )
-        mc_joker = st.selectbox(
-            "Carte Jokers :",
-            options=available_cards_list,
-            format_func=lambda p: os.path.basename(p),
-            key=f"{prefix_key}_sel_joker_card"
-        )
-        return {'t1': mc_t1, 't2': mc_t2, 'joker': mc_joker}
-
-    selected_gen = st.selectbox(
-        "Série homogène / Génération :",
-        options=list(generations_map.keys()),
-        key=f"{prefix_key}_sel_gen"
-    )
-    g_cards = generations_map[selected_gen]
-
-    if rand_state_key not in st.session_state or st.session_state.get(f"{prefix_key}_last_gen") != selected_gen:
-        st.session_state[f"{prefix_key}_last_gen"] = selected_gen
-        st.session_state[rand_state_key] = {
-            't1': random.choice(g_cards),
-            't2': random.choice(g_cards),
-            'joker': random.choice(g_cards)
-        }
-
-    if st.button("🎲 Tirer un nouveau pack aléatoire", key=f"{prefix_key}_btn_rnd_gen"):
-        st.session_state[rand_state_key] = {
-            't1': random.choice(g_cards),
-            't2': random.choice(g_cards),
-            'joker': random.choice(g_cards)
-        }
-        st.rerun()
-
-    return st.session_state[rand_state_key]
-
-def render_cards_preview_row(cards_dict, preview_player_name, font_path):
-    """Affiche côte à côte l'aperçu des cartes Équipe 1, Équipe 2 et Jokers."""
-    prev_cols = st.columns(3)
-    cards_meta = [
-        ("🔵 Équipe 1", cards_dict.get('t1', 'card_blue.png')),
-        ("🔴 Équipe 2", cards_dict.get('t2', 'card_red.png')),
-        ("🃏 Jokers", cards_dict.get('joker', 'card_yellow.png'))
-    ]
-    for idx_p, (c_label, c_path) in enumerate(cards_meta):
-        with prev_cols[idx_p]:
-            st.caption(f"**{c_label}** ({os.path.basename(c_path)})")
-            if os.path.exists(c_path):
-                img_prev = create_player_card(c_path, preview_player_name, is_custom_fut=False, override_font_path=font_path)
-                if img_prev:
-                    st.image(img_prev, width=165)
-                else:
-                    st.warning("Erreur rendu")
-            else:
-                st.info("Introuvable")
-
-def draw_combined_field(t1, t2, override_cards=None, override_font_path=None):
+def draw_combined_field(t1, t2, override_cards=None):
     fig, ax = plt.subplots(figsize=(10, 6.5))
     fig.patch.set_facecolor('#226343')
     ax.set_facecolor('#226343')
-    
+
     ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color='white', linewidth=2.0)
     ax.plot([50, 50], [0, 60], color='white', linewidth=2.0)
     center_circle = patches.Circle((50, 30), 9, edgecolor='white', facecolor='none', linewidth=1.5)
     ax.add_patch(center_circle)
     ax.scatter(50, 30, color='white', s=15, zorder=2)
-    
+
     ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor='white', facecolor='none', linewidth=1.5))
     ax.scatter(9, 30, color='white', s=15, zorder=2)
     ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor='white', facecolor='none', linewidth=1.5))
     ax.scatter(91, 30, color='white', s=15, zorder=2)
-    
+
     card_width = 13.5
     card_height = 18.0
-    
+
     default_t1_card = 'card_blue.png'
     default_t2_card = 'card_red.png'
     default_joker_card = 'card_yellow.png'
-    
+
     if override_cards:
         global_card_t1 = override_cards.get('t1', default_t1_card)
         global_card_t2 = override_cards.get('t2', default_t2_card)
@@ -783,96 +508,100 @@ def draw_combined_field(t1, t2, override_cards=None, override_font_path=None):
         global_card_t1 = st.session_state.get('global_card_t1', default_t1_card)
         global_card_t2 = st.session_state.get('global_card_t2', default_t2_card)
         global_card_joker = st.session_state.get('global_card_joker', default_joker_card)
-    
+
     pos1 = [(7, 30), (23, 13), (23, 47), (40, 17), (40, 43)]
     players1 = t1.copy()
     players1['Gk_Num'] = players1['Gardien'].apply(text_to_score)
     players1 = players1.sort_values(by="Gk_Num", ascending=False).reset_index(drop=True)
-    
+
     for i, row in players1.iterrows():
-        if i >= len(pos1): break
+        if i >= len(pos1):
+            break
         x, y = pos1[i]
         p_name = str(row['Nom du Joueur'])
         is_joker = bool(row.get('is_joker', False))
-        
+
         chosen_path = global_card_joker if is_joker else global_card_t1
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t1_card
-            
-        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
+
+        card_img = create_player_card(chosen_path, p_name)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
-        
+
     pos2 = [(93, 30), (77, 13), (77, 47), (60, 17), (60, 43)]
     players2 = t2.copy()
     players2['Gk_Num'] = players2['Gardien'].apply(text_to_score)
     players2 = players2.sort_values(by="Gk_Num", ascending=False).reset_index(drop=True)
-    
+
     for i, row in players2.iterrows():
-        if i >= len(pos2): break
+        if i >= len(pos2):
+            break
         x, y = pos2[i]
         p_name = str(row['Nom du Joueur'])
         is_joker = bool(row.get('is_joker', False))
-        
+
         chosen_path = global_card_joker if is_joker else global_card_t2
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t2_card
-            
-        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
+
+        card_img = create_player_card(chosen_path, p_name)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
-    
+
     ax.text(25, 64, "ÉQUIPE 1", color='white', fontsize=16, weight='bold', ha='center', va='center')
     ax.text(75, 64, "ÉQUIPE 2", color='white', fontsize=16, weight='bold', ha='center', va='center')
-    
+
     ax.set_xlim(-6, 106)
     ax.set_ylim(-4, 68)
     ax.axis('off')
     plt.tight_layout()
     return fig
 
+
 @st.dialog("Compositions du Match", width="large")
-def show_teams_popup(t1, t2, override_cards=None, override_font_path=None):
+def show_teams_popup(t1, t2, override_cards=None):
     st.write("Match équilibré généré avec succès ! 📸")
-    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards, override_font_path=override_font_path)
+    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards)
     st.pyplot(fig_combined, use_container_width=True)
-    
+
     buf = io.BytesIO()
     fig_combined.savefig(buf, format="png", bbox_inches='tight', dpi=250, facecolor='#226343')
     buf.seek(0)
-    
+
     st.download_button(label="📸 Télécharger l'image (PNG)", data=buf, file_name="Compositions_FFL.png", mime="image/png", use_container_width=True)
     st.write("---")
-    
+
     text_whatsapp = "⚽ *COMPOSITIONS DU MATCH* ⚽\n\n"
     text_whatsapp += "🔵 *ÉQUIPE 1* :\n"
     for _, row in t1.iterrows():
         text_whatsapp += f"• {row['Nom du Joueur']}\n"
-        
+
     text_whatsapp += "\n🔴 *ÉQUIPE 2* :\n"
     for _, row in t2.iterrows():
         text_whatsapp += f"• {row['Nom du Joueur']}\n"
-        
+
     st.markdown("**📋 Texte à copier pour WhatsApp (Noms uniquement) :**")
     st.code(text_whatsapp, language="text")
-    if st.button("Fermer"): 
+    if st.button("Fermer"):
         st.rerun()
+
 
 def compute_teams(players_list, j1, j2, force_t1_names, force_t2_names):
     best_diff = float('inf')
     best_team1, best_team2 = None, None
     valid_combo_found = False
-    
+
     set_force_t1 = set(force_t1_names)
     set_force_t2 = set(force_t2_names)
-    
+
     for combo in itertools.combinations(players_list, 5):
         t1 = list(combo)
         t2 = [p for p in players_list if p not in t1]
-        
+
         names_t1 = set(p['Nom du Joueur'] for p in t1)
         names_t2 = set(p['Nom du Joueur'] for p in t2)
-        
+
         if not set_force_t1.issubset(names_t1):
             continue
         if not set_force_t2.issubset(names_t2):
@@ -881,29 +610,30 @@ def compute_teams(players_list, j1, j2, force_t1_names, force_t2_names):
         if j1 != "Aucune restriction" and j2 != "Aucun":
             if (j1 in names_t1 and j2 in names_t1) or (j1 in names_t2 and j2 in names_t2):
                 continue
-        
+
         valid_combo_found = True
         df_t1 = pd.DataFrame(t1)
         df_t2 = pd.DataFrame(t2)
-        
+
         t1_att_sum = df_t1['Attaque'].apply(text_to_score).sum()
         t1_def_sum = df_t1['Défense'].apply(text_to_score).sum()
-        t1_gk_sum  = df_t1['Gardien'].apply(text_to_score).sum()
+        t1_gk_sum = df_t1['Gardien'].apply(text_to_score).sum()
         t1_col_sum = df_t1['Collectif'].apply(text_to_score).sum()
-        
+
         t2_att_sum = df_t2['Attaque'].apply(text_to_score).sum()
         t2_def_sum = df_t2['Défense'].apply(text_to_score).sum()
-        t2_gk_sum  = df_t2['Gardien'].apply(text_to_score).sum()
+        t2_gk_sum = df_t2['Gardien'].apply(text_to_score).sum()
         t2_col_sum = df_t2['Collectif'].apply(text_to_score).sum()
-        
+
         total_diff = abs(t1_att_sum - t2_att_sum) + abs(t1_def_sum - t2_def_sum) + abs(t1_gk_sum - t2_gk_sum) + abs(t1_col_sum - t2_col_sum)
-        
+
         if total_diff < best_diff:
             best_diff = total_diff
             best_team1 = df_t1
             best_team2 = df_t2
 
     return valid_combo_found, best_team1, best_team2
+
 
 # --- EN-TÊTE PRINCIPAL ---
 col_logo, col_title, col_home = st.columns([1, 5, 1])
@@ -924,13 +654,7 @@ with col_home:
 if st.session_state.get("open_teams_popup", False):
     st.session_state.open_teams_popup = False
     override = st.session_state.get('active_override_cards', None)
-    override_font = st.session_state.get('active_override_font', None)
-    show_teams_popup(
-        st.session_state.last_team1,
-        st.session_state.last_team2,
-        override_cards=override,
-        override_font_path=override_font
-    )
+    show_teams_popup(st.session_state.last_team1, st.session_state.last_team2, override_cards=override)
 
 tab1, tab_hist, tab_font, tab_calib, tab2 = st.tabs([
     "⚖️ Équilibrage du Jour",
@@ -960,7 +684,8 @@ with tab1:
                     s = re.sub(r"\(\s*\d+\s*\)", "", seg)
                     s = re.sub(r"^\s*[\d\.\-\*\•\:]+\s*", "", s)
                     s = s.strip()
-                    if s: cleaned_names.append(s)
+                    if s:
+                        cleaned_names.append(s)
 
                 df_db = st.session_state.players_df
                 alias_map = {}
@@ -968,7 +693,8 @@ with tab1:
                     real_name = str(row["Nom du Joueur"]).strip()
                     alias_map.setdefault(real_name.lower(), []).append(real_name)
                     for sn in [s.strip().lower() for s in str(row.get("Surnoms", "")).split(",") if s.strip()]:
-                        if real_name not in alias_map.setdefault(sn, []): alias_map[sn].append(real_name)
+                        if real_name not in alias_map.setdefault(sn, []):
+                            alias_map[sn].append(real_name)
 
                 found_players = set()
                 for candidate in cleaned_names:
@@ -983,7 +709,7 @@ with tab1:
     st.subheader("1. Sélection des joueurs réguliers présents")
     df_sorted = st.session_state.players_df.sort_values(by="Nom du Joueur").reset_index(drop=True)
     all_names = df_sorted["Nom du Joueur"].tolist()
-    
+
     for name in all_names:
         key = f"chk_p_{name}"
         if key not in st.session_state:
@@ -1000,14 +726,14 @@ with tab1:
             st.session_state.auto_selected.add(name)
         else:
             st.session_state.auto_selected.discard(name)
-                
+
     nb_regulars = len(selected_names)
     nb_jokers = len(st.session_state.match_jokers_list)
     total_players_count = nb_regulars + nb_jokers
-    
+
     st.write("---")
     st.subheader(f"2. Jokers / Invités du Jour ({nb_jokers})")
-    
+
     if st.session_state.match_jokers_list:
         for idx_jk, jk in enumerate(st.session_state.match_jokers_list):
             c_txt, c_del = st.columns([5, 1])
@@ -1024,12 +750,12 @@ with tab1:
             jokers_db = st.session_state.jokers_db
             has_db_jokers = not jokers_db.empty and "Nom Joker" in jokers_db.columns
             mode_choice = st.radio("Source du Joker :", ["Sélectionner depuis la BDD Jokers", "Saisir un nouveau Joker"] if has_db_jokers else ["Saisir un nouveau Joker"], horizontal=True, key="joker_source_mode_tab1")
-            
+
             if mode_choice == "Sélectionner depuis la BDD Jokers":
                 db_joker_names = sorted(jokers_db["Nom Joker"].dropna().unique().tolist())
                 current_jk_names = [j["Nom du Joueur"] for j in st.session_state.match_jokers_list]
                 available_db_names = [n for n in db_joker_names if f"Joker {n}" not in current_jk_names and n not in current_jk_names]
-                
+
                 if available_db_names:
                     chosen_jk_name = st.selectbox("Choisir le Joker :", options=available_db_names, key="sel_joker_from_db_tab1")
                     jk_data = jokers_db[jokers_db["Nom Joker"] == chosen_jk_name].iloc[0]
@@ -1049,19 +775,19 @@ with tab1:
                     new_jk_name = st.text_input("Prénom du Joker", value=f"Joker {nb_jokers + 1}")
                     new_jk_score = st.number_input("Note Globale (1-10)", min_value=1, max_value=10, value=5)
                     save_to_db_chk = st.checkbox("Enregistrer aussi dans la BDD Jokers", value=True)
-                    
+
                     if st.form_submit_button("➕ Ajouter ce Joker au match"):
                         if new_jk_name.strip():
                             clean_jk_name = new_jk_name.strip()
                             final_name = f"Joker {clean_jk_name}" if not clean_jk_name.startswith("Joker") else clean_jk_name
                             num_s = text_to_score(new_jk_score)
-                            
+
                             st.session_state.match_jokers_list.append({
                                 "Nom du Joueur": final_name,
                                 "Attaque": num_s, "Défense": num_s, "Gardien": 1, "Collectif": num_s,
                                 "Surnoms": "", "is_joker": True
                             })
-                            
+
                             if save_to_db_chk:
                                 new_entry = pd.DataFrame([{
                                     "Nom Joker": clean_jk_name, "Joueur Rattaché": "Aucun",
@@ -1069,7 +795,7 @@ with tab1:
                                     "Gardien": 1, "Collectif": num_s, "Photo": ""
                                 }])
                                 st.session_state.jokers_db = pd.concat([st.session_state.jokers_db, new_entry], ignore_index=True)
-                                save_jokers_db(st.session_state.jokers_db)
+                                save_jokers_df(st.session_state.jokers_db)
                                 st.session_state.jokers_editor_version += 1
                             st.rerun()
 
@@ -1096,26 +822,47 @@ with tab1:
         j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
 
     st.write("---")
-    st.subheader("4. Cartes pour ce Match & Aperçu avant génération")
+    st.subheader("4. Cartes pour ce Match")
     main_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="main_use_default_cards_chk")
-    
-    available_cards_list = get_available_cards_list()
-    generations_map_main = get_cards_grouped_by_generation()
 
+    main_override_cards = None
     if not main_use_default_cards:
-        main_override_cards = render_card_selector_ui("main_match", available_cards_list, generations_map_main)
+        available_cards_list = get_available_cards_list()
+        main_card_mode = st.radio("Mode de sélection des cartes :", ["Manuel (Équipe par Équipe)", "Aléatoire complet (Génération FUT / FC)"], key="main_card_mode_select")
+
+        if main_card_mode == "Manuel (Équipe par Équipe)":
+            mc_t1 = st.selectbox("Carte Équipe 1 :", options=available_cards_list, key="match_sel_t1_card")
+            mc_t2 = st.selectbox("Carte Équipe 2 :", options=available_cards_list, key="match_sel_t2_card")
+            mc_joker = st.selectbox("Carte Jokers :", options=available_cards_list, key="match_sel_joker_card")
+            main_override_cards = {'t1': mc_t1, 't2': mc_t2, 'joker': mc_joker}
+        else:
+            generations = {}
+            for c_path in available_cards_list:
+                gen = get_card_generation(c_path)
+                generations.setdefault(gen, []).append(c_path)
+            selected_gen_main = st.selectbox("Série homogène / Génération :", options=list(generations.keys()), key="main_sel_gen")
+
+            if 'main_random_override' not in st.session_state:
+                import random
+                g_cards = generations[selected_gen_main]
+                st.session_state['main_random_override'] = {'t1': random.choice(g_cards), 't2': random.choice(g_cards), 'joker': random.choice(g_cards)}
+
+            if st.button("🎲 Tirer un nouveau pack aléatoire", key="main_btn_rnd_gen"):
+                import random
+                g_cards = generations[selected_gen_main]
+                st.session_state['main_random_override'] = {
+                    't1': random.choice(g_cards),
+                    't2': random.choice(g_cards),
+                    'joker': random.choice(g_cards)
+                }
+                st.rerun()
+            main_override_cards = st.session_state.get('main_random_override', None)
     else:
         main_override_cards = {
             't1': st.session_state.get('global_card_t1', 'card_blue.png'),
             't2': st.session_state.get('global_card_t2', 'card_red.png'),
             'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
         }
-
-    preview_candidates = [n for n in all_match_names if get_player_photo_path(n)]
-    if not preview_candidates:
-        preview_candidates = all_match_names if all_match_names else (all_names if all_names else ["Antho"])
-    preview_player_tab1 = preview_candidates[0]
-    render_cards_preview_row(main_override_cards, preview_player_tab1, st.session_state.get('active_font_path', DEFAULT_FONT_PATH))
 
     st.write("---")
 
@@ -1132,7 +879,6 @@ with tab1:
                 save_match_to_history(best_team1, best_team2)
                 st.session_state.open_teams_popup = True
                 st.session_state.active_override_cards = main_override_cards if not main_use_default_cards else None
-                st.session_state.active_override_font = None
                 st.rerun()
 
 # ==========================================
@@ -1140,14 +886,14 @@ with tab1:
 # ==========================================
 with tab_hist:
     st.header("📜 Historique")
-    hist_data = load_history_db()
+    hist_data = load_history_df()
     if hist_data.empty:
         st.info("Aucun match enregistré.")
     else:
         match_labels = [f"📅 {row['Date']} — T1: {row['T1_Joueurs']} vs T2: {row['T2_Joueurs']}" for _, row in hist_data.iterrows()]
         selected_match_idx = st.selectbox("Sélectionner :", options=range(len(match_labels)), format_func=lambda i: match_labels[i], key="hist_match_select")
         chosen_row = hist_data.iloc[selected_match_idx]
-        
+
         c_hist1, c_hist2 = st.columns(2)
         with c_hist1:
             df_h1 = pd.read_json(io.StringIO(chosen_row['Team1_JSON']))
@@ -1156,47 +902,10 @@ with tab_hist:
             df_h2 = pd.read_json(io.StringIO(chosen_row['Team2_JSON']))
             st.dataframe(df_h2[["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif"]], hide_index=True)
 
-        st.write("---")
-        st.subheader("🎨 Police & Cartes pour la réédition")
-
-        available_fonts_hist = get_available_fonts_list()
-        current_global_font_name = os.path.basename(st.session_state.get('active_font_path') or DEFAULT_FONT_PATH)
-        default_font_idx = available_fonts_hist.index(current_global_font_name) if current_global_font_name in available_fonts_hist else 0
-
-        hist_use_default_font = st.checkbox("Utiliser la police active globale", value=True, key="hist_use_default_font_chk")
-        if not hist_use_default_font:
-            hist_selected_font_name = st.selectbox(
-                "Police pour cette réédition :",
-                options=available_fonts_hist,
-                index=default_font_idx,
-                key="hist_font_select"
-            )
-            hist_font_path = resolve_font_path(hist_selected_font_name)
-        else:
-            hist_font_path = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
-
-        hist_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="hist_use_default_cards_chk")
-
-        if not hist_use_default_cards:
-            hist_override_cards = render_card_selector_ui("hist_match", get_available_cards_list(), get_cards_grouped_by_generation())
-        else:
-            hist_override_cards = {
-                't1': st.session_state.get('global_card_t1', 'card_blue.png'),
-                't2': st.session_state.get('global_card_t2', 'card_red.png'),
-                'joker': st.session_state.get('global_card_joker', 'card_yellow.png')
-            }
-
-        hist_all_names = df_h1["Nom du Joueur"].tolist() + df_h2["Nom du Joueur"].tolist()
-        hist_photo_names = [n for n in hist_all_names if get_player_photo_path(n)]
-        hist_preview_name = hist_photo_names[0] if hist_photo_names else (hist_all_names[0] if hist_all_names else "Antho")
-        render_cards_preview_row(hist_override_cards, hist_preview_name, hist_font_path)
-
-        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match", type="primary"):
+        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match"):
             st.session_state.last_team1 = df_h1
             st.session_state.last_team2 = df_h2
             st.session_state.open_teams_popup = True
-            st.session_state.active_override_cards = hist_override_cards if not hist_use_default_cards else None
-            st.session_state.active_override_font = hist_font_path if not hist_use_default_font else None
             st.rerun()
 
 # ==========================================
@@ -1204,13 +913,15 @@ with tab_hist:
 # ==========================================
 with tab_font:
     st.header("🎨 Police & Cartes Globales")
-    available_fonts = get_available_fonts_list()
+    available_fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
+    if DEFAULT_FONT_PATH not in available_fonts:
+        available_fonts.append(DEFAULT_FONT_PATH)
 
     col_f1, col_f2 = st.columns([1, 2])
     with col_f1:
         selected_font_filename = st.selectbox("Police active :", options=available_fonts, key="global_font_select")
         if st.button("💾 Appliquer la Police", key="btn_apply_font_global", type="primary"):
-            st.session_state['active_font_path'] = resolve_font_path(selected_font_filename)
+            st.session_state['active_font_path'] = os.path.join(FONTS_DIR, selected_font_filename)
             st.success("✅ Mis à jour !")
             st.rerun()
 
@@ -1218,7 +929,8 @@ with tab_font:
         if uploaded_global_card:
             if st.button("📤 Enregistrer carte", key="btn_save_uploaded_global_card"):
                 target_path = os.path.join(CARTE_FUT_DIR, uploaded_global_card.name)
-                with open(target_path, "wb") as f: f.write(uploaded_global_card.getvalue())
+                with open(target_path, "wb") as f:
+                    f.write(uploaded_global_card.getvalue())
                 resize_and_save_preview(target_path)
                 st.success("✅ Carte ajoutée !")
                 st.rerun()
@@ -1238,9 +950,13 @@ with tab_font:
                 st.success("✅ Enregistré !")
                 st.rerun()
         else:
-            generations = get_cards_grouped_by_generation()
+            generations = {}
+            for c_path in available_cards:
+                gen = get_card_generation(c_path)
+                generations.setdefault(gen, []).append(c_path)
             selected_gen_global = st.selectbox("Choisir la génération / série homogène :", options=list(generations.keys()), key="global_gen_select")
             if st.button("🎲 Tirer un pack aléatoire global de cette génération", key="btn_random_global_gen", type="primary"):
+                import random
                 g_cards = generations[selected_gen_global]
                 st.session_state['global_card_t1'] = random.choice(g_cards)
                 st.session_state['global_card_t2'] = random.choice(g_cards)
@@ -1250,7 +966,7 @@ with tab_font:
 
     st.write("---")
     st.subheader("👁️ Prévisualisation complète & Test des Cartes")
-    
+
     reg_list_all = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
     jok_list_all = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
     all_combined_names = sorted(list(set(reg_list_all + jok_list_all)))
@@ -1283,15 +999,13 @@ with tab_font:
                 st.info("Introuvable")
 
 # ==========================================
-# 📐 TAB CALIBRAGE PAR GÉNÉRATION FUT / FC
+# 📐 TAB CALIBRAGE CARTES (TAILLE & POSITION DES PHOTOS)
 # ==========================================
 with tab_calib:
-    st.header("📐 Calibrage par Génération FUT / FC")
-    st.caption("Les dimensions intérieures étant identiques au sein d'une même génération, un seul réglage s'applique à toutes les cartes de la série.")
+    st.header("📐 Calibrage de la Taille et Position des Photos")
+    st.caption("Toutes les photos sont au ratio 1:1 (1792 × 1792) : la hauteur s'ajuste automatiquement à la largeur choisie.")
 
-    generations_map = get_cards_grouped_by_generation()
-    gen_keys = sorted(list(generations_map.keys()))
-
+    calib_cards = get_available_cards_list()
     reg_list_cal = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
     jok_list_cal = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
     all_names_cal = sorted(list(set(reg_list_cal + jok_list_cal)))
@@ -1302,27 +1016,22 @@ with tab_calib:
     col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
 
     with col_cal_ctrl:
-        selected_gen_calib = st.selectbox(
-            "Génération FUT / FC à calibrer :",
-            options=gen_keys,
-            key="calib_gen_select"
-        )
-        gen_cards_list = generations_map[selected_gen_calib]
-        selected_sample_card = st.selectbox(
-            f"Carte témoin de la génération « {selected_gen_calib} » ({len(gen_cards_list)} carte(s)) :",
-            options=gen_cards_list,
+        selected_calib_card = st.selectbox(
+            "Carte FUT à calibrer :",
+            options=calib_cards,
             format_func=lambda p: os.path.basename(p),
-            key="calib_sample_card_select"
+            key="calib_card_select"
         )
         selected_calib_player = st.selectbox(
-            "Portrait témoin (ratio 1:1) :",
+            "Portrait témoin pour l'aperçu :",
             options=sample_options,
             key="calib_player_select"
         )
 
-        if st.session_state.get("calib_loaded_gen") != selected_gen_calib:
-            cur_size, cur_x, cur_y = get_generation_photo_params(selected_gen_calib)
-            st.session_state["calib_loaded_gen"] = selected_gen_calib
+        card_basename = os.path.basename(selected_calib_card)
+        if st.session_state.get("calib_loaded_card") != card_basename:
+            cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
+            st.session_state["calib_loaded_card"] = card_basename
             st.session_state["calib_slider_size"] = int(round(cur_size))
             st.session_state["calib_slider_x"] = int(round(cur_x))
             st.session_state["calib_slider_y"] = int(round(cur_y))
@@ -1331,33 +1040,43 @@ with tab_calib:
         cal_x = st.slider("Position horizontale X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
         cal_y = st.slider("Position verticale Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
 
-        if st.button(f"💾 Enregistrer pour la génération « {selected_gen_calib} »", type="primary", use_container_width=True, key="btn_save_gen_calib"):
-            cfg_df = st.session_state.cards_config_df.copy()
-            new_entry = {
-                "Génération": selected_gen_calib,
-                "Taille (%)": cal_size,
-                "Pos_X (%)": cal_x,
-                "Pos_Y (%)": cal_y
-            }
-            if not cfg_df.empty and selected_gen_calib in cfg_df["Génération"].astype(str).values:
-                idx = cfg_df[cfg_df["Génération"].astype(str) == str(selected_gen_calib)].index[0]
-                for k, v in new_entry.items():
-                    cfg_df.loc[idx, k] = v
-            else:
-                cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+        c_btn1, c_btn2 = st.columns(2)
+        with c_btn1:
+            if st.button("💾 Enregistrer pour cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
+                cfg_df = st.session_state.cards_config_df.copy()
+                new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
+                    idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
+                    for k, v in new_entry.items():
+                        cfg_df.loc[idx, k] = v
+                else:
+                    cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
 
-            st.session_state.cards_config_df = cfg_df
-            save_cards_config(cfg_df)
-            st.session_state.cards_cfg_editor_version += 1
-            st.success(f"✅ Réglage enregistré pour toute la génération **{selected_gen_calib}** !")
-            st.rerun()
+                st.session_state.cards_config_df = cfg_df
+                save_cards_config_df(cfg_df)
+                st.session_state.cards_cfg_editor_version += 1
+                st.success(f"✅ Réglage enregistré dans `soccer_ffl.db` pour **{card_basename}** !")
+                st.rerun()
+
+        with c_btn2:
+            if st.button("📋 Appliquer à TOUTES les cartes", use_container_width=True, key="btn_save_all_calib"):
+                all_rows = [
+                    {"Carte": os.path.basename(cp), "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                    for cp in calib_cards
+                ]
+                cfg_df = pd.DataFrame(all_rows)
+                st.session_state.cards_config_df = cfg_df
+                save_cards_config_df(cfg_df)
+                st.session_state.cards_cfg_editor_version += 1
+                st.success(f"✅ Réglage appliqué aux **{len(all_rows)} cartes** dans `soccer_ffl.db` !")
+                st.rerun()
 
     with col_cal_prev:
-        st.caption(f"**Aperçu temps réel — Génération : {selected_gen_calib}**")
-        if os.path.exists(selected_sample_card):
+        st.caption(f"**Aperçu temps réel ({card_basename})**")
+        if os.path.exists(selected_calib_card):
             preview_font_path = st.session_state.get('active_font_path', DEFAULT_FONT_PATH)
             calib_preview_img = create_player_card(
-                selected_sample_card,
+                selected_calib_card,
                 selected_calib_player,
                 is_custom_fut=False,
                 override_font_path=preview_font_path,
@@ -1369,7 +1088,7 @@ with tab_calib:
                 st.warning("Erreur de rendu")
 
     st.write("---")
-    st.subheader("🗄️ Base de données par Génération FUT / FC")
+    st.subheader("🗄️ Table SQLite des réglages par carte")
     edited_cfg_df = st.data_editor(
         st.session_state.cards_config_df,
         num_rows="dynamic",
@@ -1379,18 +1098,18 @@ with tab_calib:
     )
     if st.button("💾 Enregistrer les modifications du tableau", key="btn_save_cfg_table"):
         st.session_state.cards_config_df = edited_cfg_df
-        st.session_state.pop("calib_loaded_gen", None)
-        save_cards_config(edited_cfg_df)
-        st.success("✅ Base de calibrage par génération sauvegardée et synchronisée sur GitHub !")
+        st.session_state.pop("calib_loaded_card", None)
+        save_cards_config_df(edited_cfg_df)
+        st.success("✅ Table `cartes_config` sauvegardée et synchronisée sur GitHub !")
         st.rerun()
 
 # ==========================================
 # 🏃 TAB 2 : GESTION DES BASES & PHOTOS
 # ==========================================
 with tab2:
-    st.header("Gestion des Bases de Données & Photos")
+    st.header("Gestion des Bases de Données (SQLite) & Photos")
     subtab_players, subtab_jokers, subtab_photos = st.tabs(["📋 Base Joueurs", "🃏 Base Jokers", "📸 Gestion des Photos"])
-    
+
     with subtab_players:
         with st.expander("➕ Ajouter un joueur"):
             with st.form("form_add_player_tab2"):
@@ -1404,26 +1123,27 @@ with tab2:
                     if name.strip():
                         new_p = pd.DataFrame({"Nom du Joueur": [name.strip()], "Attaque": [att_l], "Défense": [def_l], "Gardien": [gk_l], "Collectif": [col_l], "Surnoms": [surnames.strip()], "Photo": [""]})
                         st.session_state.players_df = pd.concat([st.session_state.players_df, new_p], ignore_index=True)
-                        save_data(st.session_state.players_df)
+                        save_players_df(st.session_state.players_df)
                         st.rerun()
 
         edited_players = st.data_editor(st.session_state.players_df, hide_index=True, use_container_width=True, key=f"editor_players_{st.session_state.db_editor_version}")
         if st.button("💾 Enregistrer modifications joueurs", key="btn_save_players_db", type="primary"):
             st.session_state.players_df = edited_players
-            save_data(edited_players)
-            st.success("✅ Sauvegardé !")
+            save_players_df(edited_players)
+            st.success("✅ Sauvegardé dans `soccer_ffl.db` !")
             st.rerun()
 
     with subtab_jokers:
         edited_jokers_df = st.data_editor(st.session_state.jokers_db, num_rows="dynamic", hide_index=True, use_container_width=True, key=f"editor_jokers_{st.session_state.jokers_editor_version}")
         if st.button("💾 Enregistrer modifications jokers", key="btn_save_jokers_db", type="primary"):
-            save_jokers_db(edited_jokers_df)
-            st.success("✅ Sauvegardé !")
+            st.session_state.jokers_db = edited_jokers_df
+            save_jokers_df(edited_jokers_df)
+            st.success("✅ Sauvegardé dans `soccer_ffl.db` !")
             st.rerun()
 
     with subtab_photos:
         st.subheader("📸 Upload & Liaison simple des photos")
-        
+
         reg_list = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
         jok_list = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
         all_linkable_players = sorted(list(set(reg_list + jok_list)))
@@ -1431,34 +1151,33 @@ with tab2:
         if all_linkable_players:
             selected_player_to_photo = st.selectbox("Associer une photo à :", options=all_linkable_players, key="select_player_photo_target")
             uploaded_raw_file = st.file_uploader("Sélectionner la photo (PNG / JPG) :", type=["png", "jpg", "jpeg"], key="upload_raw_photo_file")
-            
+
             if uploaded_raw_file and st.button("📤 Enregistrer et lier la photo", type="primary"):
                 clean_target_name = re.sub(r'^joker\s+', '', selected_player_to_photo.strip().lower())
                 file_id = get_player_id(clean_target_name)
                 ext = os.path.splitext(uploaded_raw_file.name)[1].lower()
                 if ext not in ['.png', '.jpg', '.jpeg']:
                     ext = '.png'
-                
+
                 new_filename = f"{file_id}{ext}"
                 target_photo_path = os.path.join(PHOTO_JOUEUR_DIR, new_filename)
-                
+
                 photo_bytes = uploaded_raw_file.getvalue()
                 with open(target_photo_path, "wb") as f:
                     f.write(photo_bytes)
-                
+
                 if selected_player_to_photo in reg_list:
                     idx = st.session_state.players_df[st.session_state.players_df["Nom du Joueur"] == selected_player_to_photo].index[0]
                     st.session_state.players_df.loc[idx, "Photo"] = new_filename
-                    save_data(st.session_state.players_df)
+                    save_players_df(st.session_state.players_df)
                     st.session_state.db_editor_version += 1
                 elif selected_player_to_photo.startswith("Joker "):
                     joker_real_name = selected_player_to_photo.replace("Joker ", "").strip()
                     idx = st.session_state.jokers_db[st.session_state.jokers_db["Nom Joker"] == joker_real_name].index[0]
                     st.session_state.jokers_db.loc[idx, "Photo"] = new_filename
-                    save_jokers_db(st.session_state.jokers_db)
+                    save_jokers_df(st.session_state.jokers_db)
                     st.session_state.jokers_editor_version += 1
 
-                push_file_to_github(target_photo_path, photo_bytes, f"Ajout photo pour {selected_player_to_photo}")
                 st.success(f"✅ Photo enregistrée et liée à **{selected_player_to_photo}** !")
                 st.rerun()
 
@@ -1472,7 +1191,7 @@ with tab2:
                     with p_cols[idx_ph % 3]:
                         full_path = os.path.join(PHOTO_JOUEUR_DIR, p_file)
                         st.image(full_path, caption=p_file, width=100)
-                        
+
                         matched_player = "Aucun"
                         for p in reg_list:
                             if get_player_photo_path(p) == full_path:
@@ -1490,15 +1209,15 @@ with tab2:
                                 os.remove(full_path)
                             except Exception:
                                 pass
-                            
+
                             if not st.session_state.players_df.empty and "Photo" in st.session_state.players_df.columns:
                                 st.session_state.players_df.loc[st.session_state.players_df["Photo"] == p_file, "Photo"] = ""
-                                save_data(st.session_state.players_df)
+                                save_players_df(st.session_state.players_df)
                                 st.session_state.db_editor_version += 1
 
                             if not st.session_state.jokers_db.empty and "Photo" in st.session_state.jokers_db.columns:
                                 st.session_state.jokers_db.loc[st.session_state.jokers_db["Photo"] == p_file, "Photo"] = ""
-                                save_jokers_db(st.session_state.jokers_db)
+                                save_jokers_df(st.session_state.jokers_db)
                                 st.session_state.jokers_editor_version += 1
 
                             st.success(f"Photo **{p_file}** supprimée !")
