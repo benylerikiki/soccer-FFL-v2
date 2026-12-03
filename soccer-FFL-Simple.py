@@ -22,11 +22,13 @@ from db_sync import (
     load_cards_config_df,
     load_generations_config_df,
     load_history_df,
+    load_injuries_states_df,
     load_jokers_df,
     load_players_df,
     push_db_to_github,
     save_cards_config_df,
     save_generations_config_df,
+    save_injuries_states_df,
     save_jokers_df,
     save_players_df,
     text_to_score,
@@ -54,6 +56,41 @@ if os.path.exists(DEFAULT_FONT_PATH):
         shutil.copyfile(DEFAULT_FONT_PATH, dest_default)
 
 init_database()
+
+
+def clamp_attr(val: int) -> int:
+    return max(1, min(10, int(val)))
+
+
+def apply_modifiers_to_players(players_list: list, modifiers_by_player: dict) -> list:
+    """Retourne une copie des joueurs avec les malus/bonus d'attributs appliqués (bornés 1..10)."""
+    adjusted = []
+    for p in players_list:
+        p_copy = dict(p)
+        name = str(p_copy.get("Nom du Joueur", ""))
+        base_att = text_to_score(p_copy.get("Attaque", 5))
+        base_def = text_to_score(p_copy.get("Défense", 5))
+        base_gk = text_to_score(p_copy.get("Gardien", 1))
+        base_col = text_to_score(p_copy.get("Collectif", 5))
+
+        mod = modifiers_by_player.get(name, {})
+        d_att = int(mod.get("delta_att", 0))
+        d_def = int(mod.get("delta_def", 0))
+        d_gk = int(mod.get("delta_gk", 0))
+        d_col = int(mod.get("delta_col", 0))
+
+        p_copy["Attaque_Base"] = base_att
+        p_copy["Défense_Base"] = base_def
+        p_copy["Gardien_Base"] = base_gk
+        p_copy["Collectif_Base"] = base_col
+
+        p_copy["Attaque"] = clamp_attr(base_att + d_att)
+        p_copy["Défense"] = clamp_attr(base_def + d_def)
+        p_copy["Gardien"] = clamp_attr(base_gk + d_gk)
+        p_copy["Collectif"] = clamp_attr(base_col + d_col)
+        p_copy["Etat_Label"] = mod.get("label", "")
+        adjusted.append(p_copy)
+    return adjusted
 
 
 # --- AFFICHAGE SÉCURISÉ DES IMAGES ---
@@ -171,20 +208,9 @@ def pick_distinct_cards(pool_cards: list, fallback_cards: list = None, count: in
     return chosen[:count]
 
 
-def get_preview_card_path(full_card_path):
-    filename = os.path.basename(full_card_path)
-    prev_path = os.path.join(CARTE_FUT_PREV_DIR, filename)
-    if os.path.exists(prev_path):
-        return prev_path
-    elif os.path.exists(full_card_path):
-        return resize_and_save_preview(full_card_path)
-    return full_card_path
-
-
 def get_card_photo_params(card_path):
     card_name = os.path.basename(card_path)
 
-    # 1. Réglage individuel prioritaire si la carte a été modifiée spécifiquement
     cfg_df = st.session_state.get('cards_config_df')
     if cfg_df is not None and not cfg_df.empty and "Carte" in cfg_df.columns:
         match = cfg_df[cfg_df["Carte"] == card_name]
@@ -196,7 +222,6 @@ def get_card_photo_params(card_path):
                 float(row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
             )
 
-    # 2. Réglage par défaut de la génération entière
     gen_name = get_card_generation(card_path).lower()
     gen_df = st.session_state.get('generations_config_df')
     if gen_df is not None and not gen_df.empty and "Génération" in gen_df.columns:
@@ -209,7 +234,6 @@ def get_card_photo_params(card_path):
                 float(g_row.get("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT)),
             )
 
-    # 3. Valeurs par défaut globales
     return float(DEFAULT_PHOTO_SIZE_PCT), float(DEFAULT_PHOTO_X_PCT), float(DEFAULT_PHOTO_Y_PCT)
 
 
@@ -281,11 +305,17 @@ if 'cards_cfg_editor_version' not in st.session_state:
 if 'gen_cfg_editor_version' not in st.session_state:
     st.session_state['gen_cfg_editor_version'] = 0
 
+if 'injuries_editor_version' not in st.session_state:
+    st.session_state['injuries_editor_version'] = 0
+
 if 'auto_selected' not in st.session_state:
     st.session_state.auto_selected = set()
 
 if 'match_jokers_list' not in st.session_state:
     st.session_state.match_jokers_list = []
+
+if 'match_modifiers' not in st.session_state:
+    st.session_state.match_modifiers = {}
 
 if 'active_font_path' not in st.session_state:
     default_in_folder = os.path.join(FONTS_DIR, DEFAULT_FONT_PATH)
@@ -307,6 +337,9 @@ if 'cards_config_df' not in st.session_state:
 
 if 'generations_config_df' not in st.session_state:
     st.session_state.generations_config_df = load_generations_config_df()
+
+if 'injuries_states_df' not in st.session_state:
+    st.session_state.injuries_states_df = load_injuries_states_df()
 
 NUMERIC_OPTIONS = list(range(1, 11))
 
@@ -457,7 +490,6 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
 
     w, h = card_img.size
 
-    # --- 1. INCRUSTATION DU PORTRAIT (RATIO 1:1 CONSERVÉ + PARAMÈTRES SQLITE + CLIPPÉ) ---
     photo_path = get_player_photo_path(player_name)
     if photo_path and os.path.exists(photo_path):
         try:
@@ -495,7 +527,6 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
         except Exception:
             pass
 
-    # --- 2. TEXTE DU NOM ---
     draw = ImageDraw.Draw(card_img)
     max_text_width = w * 0.85
     y_pos = int(h * 0.74)
@@ -747,8 +778,11 @@ tab1, tab_hist, tab_font, tab_calib, tab2 = st.tabs([
 # ⚖️ TAB 1 : ÉQUILIBRAGE DU JOUR
 # ==========================================
 with tab1:
-    with st.expander("📋 Analyser une convocation WhatsApp (Optionnel)", expanded=False):
-        convoc_text = st.text_area("Colle le texte brut de ta convocation ici :", height=150, key="convoc_text_input")
+    df_sorted = st.session_state.players_df.sort_values(by="Nom du Joueur").reset_index(drop=True)
+    all_names = df_sorted["Nom du Joueur"].tolist()
+
+    with st.expander("📋 Analyser une convocation WhatsApp & États / Blessures (Optionnel)", expanded=False):
+        convoc_text = st.text_area("Colle le texte brut de ta convocation ici :", height=140, key="convoc_text_input")
         if st.button("🔍 Extraire et Valider les Joueurs", key="btn_parse_convoc"):
             if convoc_text.strip():
                 match_presents = re.search(r"présents?\b[:\-\s]*(.*)", convoc_text, re.IGNORECASE | re.DOTALL)
@@ -785,10 +819,133 @@ with tab1:
                     st.session_state[f"chk_p_{p_name}"] = (p_name in found_players)
                 st.rerun()
 
-    st.subheader("1. Sélection des joueurs réguliers présents")
-    df_sorted = st.session_state.players_df.sort_values(by="Nom du Joueur").reset_index(drop=True)
-    all_names = df_sorted["Nom du Joueur"].tolist()
+        st.write("---")
+        apply_health_mod = st.checkbox(
+            "🩺 Appliquer une modification d'attributs (malade / fatigué / blessure)",
+            value=bool(st.session_state.match_modifiers),
+            key="chk_convoc_health_mod",
+        )
 
+        if apply_health_mod:
+            joker_names_for_mod = [j["Nom du Joueur"] for j in st.session_state.match_jokers_list]
+            eligible_mod_players = sorted(list(set(all_names + joker_names_for_mod)))
+
+            states_df = st.session_state.injuries_states_df
+            state_labels = states_df["État / Blessure"].tolist() if not states_df.empty else ["Fatigué"]
+            state_options = state_labels + ["✍️ Autre / Blessure personnalisée"]
+
+            c_m1, c_m2 = st.columns(2)
+            with c_m1:
+                target_mod_player = st.selectbox(
+                    "Joueur concerné :",
+                    options=eligible_mod_players,
+                    key="sel_mod_player_convoc",
+                )
+            with c_m2:
+                chosen_state_opt = st.selectbox(
+                    "État / Blessure :",
+                    options=state_options,
+                    key="sel_mod_state_convoc",
+                )
+
+            if chosen_state_opt == "✍️ Autre / Blessure personnalisée":
+                custom_state_label = st.text_input(
+                    "Nom de la blessure ou de l'état :",
+                    value="Entorse / Douleur",
+                    key="txt_custom_state_label",
+                )
+                def_d_att, def_d_def, def_d_gk, def_d_col = -1, -1, 0, -1
+            else:
+                custom_state_label = chosen_state_opt
+                st_row = states_df[states_df["État / Blessure"] == chosen_state_opt].iloc[0]
+                def_d_att = int(st_row["Modif Attaque"])
+                def_d_def = int(st_row["Modif Défense"])
+                def_d_gk = int(st_row["Modif Gardien"])
+                def_d_col = int(st_row["Modif Collectif"])
+
+            sync_key = f"{target_mod_player}|{chosen_state_opt}|{custom_state_label}"
+            if st.session_state.get("last_mod_sync_key") != sync_key:
+                existing_m = st.session_state.match_modifiers.get(target_mod_player)
+                if existing_m and existing_m.get("label") == custom_state_label:
+                    st.session_state["mod_delta_att"] = int(existing_m.get("delta_att", def_d_att))
+                    st.session_state["mod_delta_def"] = int(existing_m.get("delta_def", def_d_def))
+                    st.session_state["mod_delta_gk"] = int(existing_m.get("delta_gk", def_d_gk))
+                    st.session_state["mod_delta_col"] = int(existing_m.get("delta_col", def_d_col))
+                else:
+                    st.session_state["mod_delta_att"] = def_d_att
+                    st.session_state["mod_delta_def"] = def_d_def
+                    st.session_state["mod_delta_gk"] = def_d_gk
+                    st.session_state["mod_delta_col"] = def_d_col
+                st.session_state["last_mod_sync_key"] = sync_key
+
+            st.caption("Ajuste librement la modification des attributs pour ce match (valeurs négatives = malus, positives = bonus) :")
+            d1, d2, d3, d4 = st.columns(4)
+            with d1:
+                m_att = st.number_input("Attaque", min_value=-8, max_value=8, step=1, key="mod_delta_att")
+            with d2:
+                m_def = st.number_input("Défense", min_value=-8, max_value=8, step=1, key="mod_delta_def")
+            with d3:
+                m_gk = st.number_input("Gardien", min_value=-8, max_value=8, step=1, key="mod_delta_gk")
+            with d4:
+                m_col = st.number_input("Collectif", min_value=-8, max_value=8, step=1, key="mod_delta_col")
+
+            save_state_to_db = st.checkbox(
+                "💾 Enregistrer / mettre à jour cet état ou cette blessure dans la base SQLite",
+                value=False,
+                key="chk_save_state_db",
+            )
+
+            if st.button("✅ Valider cette modification pour le joueur", type="primary", key="btn_apply_player_mod"):
+                clean_lbl = custom_state_label.strip() or "État / Blessure"
+                st.session_state.match_modifiers[target_mod_player] = {
+                    "label": clean_lbl,
+                    "delta_att": int(m_att),
+                    "delta_def": int(m_def),
+                    "delta_gk": int(m_gk),
+                    "delta_col": int(m_col),
+                }
+                if save_state_to_db:
+                    cur_states = st.session_state.injuries_states_df.copy()
+                    new_st = {
+                        "État / Blessure": clean_lbl,
+                        "Modif Attaque": int(m_att),
+                        "Modif Défense": int(m_def),
+                        "Modif Gardien": int(m_gk),
+                        "Modif Collectif": int(m_col),
+                    }
+                    if not cur_states.empty and clean_lbl in cur_states["État / Blessure"].values:
+                        idx_s = cur_states[cur_states["État / Blessure"] == clean_lbl].index[0]
+                        for k, v in new_st.items():
+                            cur_states.loc[idx_s, k] = v
+                    else:
+                        cur_states = pd.concat([cur_states, pd.DataFrame([new_st])], ignore_index=True)
+                    st.session_state.injuries_states_df = cur_states
+                    save_injuries_states_df(cur_states)
+                    st.session_state.injuries_editor_version += 1
+
+                st.success(f"✅ Modification appliquée à **{target_mod_player}** ({clean_lbl}).")
+                st.rerun()
+
+            if st.session_state.match_modifiers:
+                st.markdown("**Modifications actives pour ce match :**")
+                for p_mod, info_mod in list(st.session_state.match_modifiers.items()):
+                    c_info, c_rm = st.columns([6, 1])
+                    with c_info:
+                        st.info(
+                            f"🩺 **{p_mod}** — *{info_mod['label']}* : "
+                            f"Att `{info_mod['delta_att']:+d}` | Déf `{info_mod['delta_def']:+d}` | "
+                            f"Gk `{info_mod['delta_gk']:+d}` | Col `{info_mod['delta_col']:+d}`"
+                        )
+                    with c_rm:
+                        if st.button("🗑️", key=f"rm_mod_{p_mod}"):
+                            st.session_state.match_modifiers.pop(p_mod, None)
+                            st.rerun()
+        else:
+            if st.session_state.match_modifiers:
+                st.session_state.match_modifiers.clear()
+                st.rerun()
+
+    st.subheader("1. Sélection des joueurs réguliers présents")
     for name in all_names:
         key = f"chk_p_{name}"
         if key not in st.session_state:
@@ -800,7 +957,8 @@ with tab1:
         col = cols[idx % 3]
         key = f"chk_p_{name}"
         has_photo = " 📸" if get_player_photo_path(name) else ""
-        if col.checkbox(f"{name}{has_photo}", key=key):
+        has_mod = " 🩺" if name in st.session_state.match_modifiers else ""
+        if col.checkbox(f"{name}{has_photo}{has_mod}", key=key):
             selected_names.append(name)
             st.session_state.auto_selected.add(name)
         else:
@@ -818,7 +976,8 @@ with tab1:
             c_txt, c_del = st.columns([5, 1])
             with c_txt:
                 p_status = "📸" if get_player_photo_path(jk['Nom du Joueur']) else ""
-                st.info(f"🃏 **{jk['Nom du Joueur']}** {p_status} — Notes : Att {jk['Attaque']} | Déf {jk['Défense']} | Gk {jk['Gardien']} | Col {jk['Collectif']}")
+                m_status = "🩺" if jk['Nom du Joueur'] in st.session_state.match_modifiers else ""
+                st.info(f"🃏 **{jk['Nom du Joueur']}** {p_status}{m_status} — Notes : Att {jk['Attaque']} | Déf {jk['Défense']} | Gk {jk['Gardien']} | Col {jk['Collectif']}")
             with c_del:
                 if st.button("❌", key=f"del_match_jk_{idx_jk}"):
                     st.session_state.match_jokers_list.pop(idx_jk)
@@ -880,7 +1039,8 @@ with tab1:
 
     regular_players_df = st.session_state.players_df[st.session_state.players_df["Nom du Joueur"].isin(selected_names)].copy()
     regular_players_df['is_joker'] = False
-    all_match_players_list = regular_players_df.to_dict(orient='records') + st.session_state.match_jokers_list
+    raw_match_players_list = regular_players_df.to_dict(orient='records') + st.session_state.match_jokers_list
+    all_match_players_list = apply_modifiers_to_players(raw_match_players_list, st.session_state.match_modifiers)
     all_match_names = [p["Nom du Joueur"] for p in all_match_players_list]
 
     st.write("---")
@@ -1128,7 +1288,7 @@ with tab_font:
                 st.info("Introuvable")
 
 # ==========================================
-# 📐 TAB CALIBRAGE CARTES (GÉNÉRATION DÉFAUT + EXCEPTION CARTE)
+# 📐 TAB CALIBRAGE CARTES
 # ==========================================
 with tab_calib:
     st.header("📐 Calibrage par Génération (Défaut) & Exception par Carte")
@@ -1335,7 +1495,12 @@ with tab_calib:
 # ==========================================
 with tab2:
     st.header("Gestion des Bases de Données (SQLite) & Photos")
-    subtab_players, subtab_jokers, subtab_photos = st.tabs(["📋 Base Joueurs", "🃏 Base Jokers", "📸 Gestion des Photos"])
+    subtab_players, subtab_jokers, subtab_injuries, subtab_photos = st.tabs([
+        "📋 Base Joueurs",
+        "🃏 Base Jokers",
+        "🩺 États & Blessures",
+        "📸 Gestion des Photos",
+    ])
 
     with subtab_players:
         with st.expander("➕ Ajouter un joueur"):
@@ -1366,6 +1531,22 @@ with tab2:
             st.session_state.jokers_db = edited_jokers_df
             save_jokers_df(edited_jokers_df)
             st.success("✅ Sauvegardé dans `soccer_ffl.db` !")
+            st.rerun()
+
+    with subtab_injuries:
+        st.subheader("🩺 Catalogue des États, Fatigue & Blessures")
+        st.caption("Ajoute, modifie ou supprime ici les modèles d'états/blessures et leurs modifications d'attributs (ex. `-2` en Attaque, `-1` en Collectif).")
+        edited_injuries_df = st.data_editor(
+            st.session_state.injuries_states_df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"editor_injuries_states_{st.session_state.injuries_editor_version}",
+        )
+        if st.button("💾 Enregistrer états & blessures", key="btn_save_injuries_db", type="primary"):
+            st.session_state.injuries_states_df = edited_injuries_df
+            save_injuries_states_df(edited_injuries_df)
+            st.success("✅ Catalogue des états & blessures sauvegardé dans `soccer_ffl.db` !")
             st.rerun()
 
     with subtab_photos:
