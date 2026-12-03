@@ -766,11 +766,12 @@ if st.session_state.get("open_teams_popup", False):
     override = st.session_state.get('active_override_cards', None)
     show_teams_popup(st.session_state.last_team1, st.session_state.last_team2, override_cards=override)
 
-tab1, tab_hist, tab_font, tab_calib, tab2 = st.tabs([
+tab1, tab_hist, tab_font, tab_calib, tab_gallery, tab2 = st.tabs([
     "⚖️ Équilibrage du Jour",
     "📜 Historique",
     "🎨 Police & Cartes",
     "📐 Calibrage Cartes",
+    "🖼️ Cartes Nues",
     "🏃 Gestion des Bases"
 ])
 
@@ -1496,6 +1497,39 @@ with tab_calib:
         save_cards_config_df(edited_cfg_df)
         st.success("✅ Table `cartes_config` sauvegardée !")
         st.rerun()
+
+# ==========================================
+# 🖼️ TAB GALERIE CARTES NUES
+# ==========================================
+with tab_gallery:
+    st.header("🖼️ Cartes Nues")
+
+    gallery_cards = get_available_cards_list()
+    if not gallery_cards:
+        st.info("Aucune carte disponible.")
+    else:
+        c_ctrl1, c_ctrl2 = st.columns(2)
+        with c_ctrl1:
+            nb_cols_cards = st.slider("Cartes par ligne :", min_value=2, max_value=6, value=4, key="gallery_cards_cols")
+        with c_ctrl2:
+            card_width_px = st.slider("Largeur des cartes (px) :", min_value=100, max_value=300, value=160, step=20, key="gallery_cards_width")
+
+        for start_idx in range(0, len(gallery_cards), nb_cols_cards):
+            row_cards = gallery_cards[start_idx:start_idx + nb_cols_cards]
+            cols = st.columns(nb_cols_cards)
+            for idx_c, card_path in enumerate(row_cards):
+                with cols[idx_c]:
+                    card_name = os.path.basename(card_path)
+                    if os.path.exists(card_path):
+                        try:
+                            with Image.open(card_path) as img_raw:
+                                img_raw.load()
+                                st.image(img_raw.convert("RGBA"), width=card_width_px)
+                        except Exception as e:
+                            st.error(f"⚠️ {card_name} : {e}")
+                    else:
+                        st.warning("⚠️ Introuvable")
+                    st.caption(card_name)
 
 # ==========================================
 # 🏃 TAB 2 : GESTION DES BASES & PHOTOS
