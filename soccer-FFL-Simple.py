@@ -111,7 +111,7 @@ def safe_display_photo(image_path: str, caption: str = None, width: int = 100) -
 
 
 # --- GESTION DES MINIATURES DE PRÉVISUALISATION (100px) ---
-def resize_and_save_preview(source_path, target_dir=_FUT_PREV_DIR, target_width=100):
+def resize_and_save_preview(source_path, target_dir=CARTE_FUT_PREV_DIR, target_width=100):
     try:
         filename = os.path.basename(source_path)
         target_path = os.path.join(target_dir, filename)
@@ -916,7 +916,6 @@ with tab1:
     raw_match_players_list = regular_players_df.to_dict(orient='records') + st.session_state.match_jokers_list
     raw_match_names = [p["Nom du Joueur"] for p in raw_match_players_list]
 
-    # Nettoie automatiquement les modificateurs d'un joueur qui a été décoché
     for stale_name in [k for k in st.session_state.match_modifiers if k not in raw_match_names]:
         st.session_state.match_modifiers.pop(stale_name, None)
 
@@ -1053,6 +1052,20 @@ with tab1:
 
     st.write("---")
     st.subheader(f"4. Affinités et Oppositions ({total_players_count} / 10 joueurs)")
+
+    col_force_t1, col_force_t2 = st.columns(2)
+    with col_force_t1:
+        force_t1 = st.multiselect("🔵 Forcer ensemble Équipe 1 :", options=sorted(all_match_names), max_selections=5, key="force_t1_tab1")
+    with col_force_t2:
+        remaining_for_t2 = [n for n in sorted(all_match_names) if n not in force_t1]
+        force_t2 = st.multiselect("🔴 Forcer ensemble Équipe 2 :", options=remaining_for_t2, max_selections=5, key="force_t2_tab1")
+
+    col_j1, col_j2 = st.columns(2)
+    with col_j1:
+        j1 = st.selectbox("Séparer le joueur...", options=["Aucune restriction"] + sorted(all_match_names), key="sep_j1_tab1")
+    with col_j2:
+        remaining_options = [n for n in all_match_names if n != j1] if j1 != "Aucune restriction" else []
+        j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
 
     # ==========================================
     # 5. CARTES POUR CE MATCH
