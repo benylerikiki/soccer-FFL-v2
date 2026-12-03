@@ -17,14 +17,32 @@ DEFAULT_PHOTO_SIZE_PCT = 82.0
 DEFAULT_PHOTO_X_PCT = 50.0
 DEFAULT_PHOTO_Y_PCT = 35.0
 
+DEFAULT_INJURIES_STATES = [
+    {"libelle": "Mal de tête / Pas frais", "delta_att": -1, "delta_def": 0, "delta_gk": 0, "delta_col": -1},
+    {"libelle": "Fatigué", "delta_att": -1, "delta_def": -1, "delta_gk": 0, "delta_col": -1},
+    {"libelle": "Gêne musculaire", "delta_att": -2, "delta_def": -1, "delta_gk": 0, "delta_col": 0},
+    {"libelle": "Gueule de bois", "delta_att": -2, "delta_def": -1, "delta_gk": -1, "delta_col": -2},
+    {"libelle": "Boost / En forme", "delta_att": 1, "delta_def": 1, "delta_gk": 0, "delta_col": 1},
+]
+
 
 def text_to_score(val) -> int:
     if pd.isna(val):
         return 5
-    match = re.search(r"\d+", str(val))
+    match = re.search(r"-?\d+", str(val))
     if match:
         return max(1, min(10, int(match.group())))
     return 5
+
+
+def _safe_int(val, default_val: int = 0, min_val: int = -10, max_val: int = 10) -> int:
+    if val is None or pd.isna(val):
+        return default_val
+    try:
+        n = int(float(str(val).replace(",", ".").strip()))
+        return max(min_val, min(max_val, n))
+    except Exception:
+        return default_val
 
 
 def _safe_float(val, default_val: float) -> float:
@@ -163,6 +181,35 @@ def get_connection() -> sqlite3.Connection:
         )
         """
     )
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS etats_blessures (
+            libelle TEXT PRIMARY KEY,
+            delta_att INTEGER NOT NULL DEFAULT 0,
+            delta_def INTEGER NOT NULL DEFAULT 0,
+            delta_gk INTEGER NOT NULL DEFAULT 0,
+            delta_col INTEGER NOT NULL DEFAULT 0
+        )
+        """
+    )
+
+    cnt_states = conn.execute("SELECT COUNT(*) FROM etats_blessures").fetchone()[0]
+    if cnt_states == 0:
+        for st_item in DEFAULT_INJURIES_STATES:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO etats_blessures (libelle, delta_att, delta_def, delta_gk, delta_col)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    st_item["libelle"],
+                    st_item["delta_att"],
+                    st_item["delta_def"],
+                    st_item["delta_gk"],
+                    st_item["delta_col"],
+                ),
+            )
+
     conn.commit()
     return conn
 
@@ -598,3 +645,40 @@ def save_generations_config_df(df: pd.DataFrame):
     conn.commit()
     conn.close()
     push_db_to_github("Mise à jour calibrage par génération [via Soccer FFL]")
+
+
+def load_injuries_states_df() -> pd.DataFrame:
+    conn = get_connection()
+    rows = conn.execute(
+        "SELECT libelle, delta_att, delta_def, delta_gk, delta_col FROM etats_blessures ORDER BY libelle"
+    ).fetchall()
+    conn.close()
+    return pd.DataFrame(
+        rows,
+        columns=["État / Blessure", "Modif Attaque", "Modif Défense", "Modif Gardien", "Modif Collectif"],
+    )
+
+
+def save_injuries_states_df(df: pd.DataFrame):
+    conn = get_connection()
+    conn.execute("DELETE FROM etats_blessures")
+    for _, r in df.iterrows():
+        lib = str(r.get("État / Blessure", "")).strip()
+        if not lib:
+            continue
+        conn.execute(
+            """
+            INSERT INTO etats_blessures (libelle, delta_att, delta_def, delta_gk, delta_col)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (
+                lib,
+                _safe_int(r.get("Modif Attaque"), 0),
+                _safe_int(r.get("Modif Défense"), 0),
+                _safe_int(r.get("Modif Gardien"), 0),
+                _safe_int(r.get("Modif Collectif"), 0),
+            ),
+        )
+    conn.commit()
+    conn.close()
+    push_db_to_github("Mise à jour états et blessures [via Soccer FFL]")
