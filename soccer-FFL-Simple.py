@@ -781,8 +781,8 @@ with tab1:
     df_sorted = st.session_state.players_df.sort_values(by="Nom du Joueur").reset_index(drop=True)
     all_names = df_sorted["Nom du Joueur"].tolist()
 
-    with st.expander("📋 Analyser une convocation WhatsApp & États / Blessures (Optionnel)", expanded=False):
-        convoc_text = st.text_area("Colle le texte brut de ta convocation ici :", height=140, key="convoc_text_input")
+    with st.expander("📋 Analyser une convocation WhatsApp (Optionnel)", expanded=False):
+        convoc_text = st.text_area("Colle le texte brut de ta convocation ici :", height=150, key="convoc_text_input")
         if st.button("🔍 Extraire et Valider les Joueurs", key="btn_parse_convoc"):
             if convoc_text.strip():
                 match_presents = re.search(r"présents?\b[:\-\s]*(.*)", convoc_text, re.IGNORECASE | re.DOTALL)
@@ -819,7 +819,113 @@ with tab1:
                     st.session_state[f"chk_p_{p_name}"] = (p_name in found_players)
                 st.rerun()
 
-        st.write("---")
+    st.subheader("1. Sélection des joueurs réguliers présents")
+    for name in all_names:
+        key = f"chk_p_{name}"
+        if key not in st.session_state:
+            st.session_state[key] = (name in st.session_state.auto_selected)
+
+    selected_names = []
+    cols = st.columns(3)
+    for idx, name in enumerate(all_names):
+        col = cols[idx % 3]
+        key = f"chk_p_{name}"
+        has_photo = " 📸" if get_player_photo_path(name) else ""
+        has_mod = " 🩺" if name in st.session_state.match_modifiers else ""
+        if col.checkbox(f"{name}{has_photo}{has_mod}", key=key):
+            selected_names.append(name)
+            st.session_state.auto_selected.add(name)
+        else:
+            st.session_state.auto_selected.discard(name)
+
+    nb_regulars = len(selected_names)
+    nb_jokers = len(st.session_state.match_jokers_list)
+    total_players_count = nb_regulars + nb_jokers
+
+    st.write("---")
+    st.subheader(f"2. Jokers / Invités du Jour ({nb_jokers})")
+
+    if st.session_state.match_jokers_list:
+        for idx_jk, jk in enumerate(st.session_state.match_jokers_list):
+            c_txt, c_del = st.columns([5, 1])
+            with c_txt:
+                p_status = "📸" if get_player_photo_path(jk['Nom du Joueur']) else ""
+                m_status = "🩺" if jk['Nom du Joueur'] in st.session_state.match_modifiers else ""
+                st.info(f"🃏 **{jk['Nom du Joueur']}** {p_status}{m_status} — Notes : Att {jk['Attaque']} | Déf {jk['Défense']} | Gk {jk['Gardien']} | Col {jk['Collectif']}")
+            with c_del:
+                if st.button("❌", key=f"del_match_jk_{idx_jk}"):
+                    st.session_state.match_jokers_list.pop(idx_jk)
+                    st.rerun()
+
+    if total_players_count < 10:
+        with st.expander("➕ Ajouter un Joker au match", expanded=True):
+            jokers_db = st.session_state.jokers_db
+            has_db_jokers = not jokers_db.empty and "Nom Joker" in jokers_db.columns
+            mode_choice = st.radio("Source du Joker :", ["Sélectionner depuis la BDD Jokers", "Saisir un nouveau Joker"] if has_db_jokers else ["Saisir un nouveau Joker"], horizontal=True, key="joker_source_mode_tab1")
+
+            if mode_choice == "Sélectionner depuis la BDD Jokers":
+                db_joker_names = sorted(jokers_db["Nom Joker"].dropna().unique().tolist())
+                current_jk_names = [j["Nom du Joueur"] for j in st.session_state.match_jokers_list]
+                available_db_names = [n for n in db_joker_names if f"Joker {n}" not in current_jk_names and n not in current_jk_names]
+
+                if available_db_names:
+                    chosen_jk_name = st.selectbox("Choisir le Joker :", options=available_db_names, key="sel_joker_from_db_tab1")
+                    jk_data = jokers_db[jokers_db["Nom Joker"] == chosen_jk_name].iloc[0]
+                    if st.button("➕ Ajouter ce Joker au match", key="btn_add_joker_db_tab1", type="primary"):
+                        st.session_state.match_jokers_list.append({
+                            "Nom du Joueur": f"Joker {chosen_jk_name}" if not chosen_jk_name.startswith("Joker") else chosen_jk_name,
+                            "Attaque": text_to_score(jk_data.get("Attaque", 5)),
+                            "Défense": text_to_score(jk_data.get("Défense", 5)),
+                            "Gardien": text_to_score(jk_data.get("Gardien", 1)),
+                            "Collectif": text_to_score(jk_data.get("Collectif", 5)),
+                            "Surnoms": "",
+                            "is_joker": True
+                        })
+                        st.rerun()
+            else:
+                with st.form("form_add_manual_joker_tab1"):
+                    new_jk_name = st.text_input("Prénom du Joker", value=f"Joker {nb_jokers + 1}")
+                    new_jk_score = st.number_input("Note Globale (1-10)", min_value=1, max_value=10, value=5)
+                    save_to_db_chk = st.checkbox("Enregistrer aussi dans la BDD Jokers", value=True)
+
+                    if st.form_submit_button("➕ Ajouter ce Joker au match"):
+                        if new_jk_name.strip():
+                            clean_jk_name = new_jk_name.strip()
+                            final_name = f"Joker {clean_jk_name}" if not clean_jk_name.startswith("Joker") else clean_jk_name
+                            num_s = text_to_score(new_jk_score)
+
+                            st.session_state.match_jokers_list.append({
+                                "Nom du Joueur": final_name,
+                                "Attaque": num_s, "Défense": num_s, "Gardien": 1, "Collectif": num_s,
+                                "Surnoms": "", "is_joker": True
+                            })
+
+                            if save_to_db_chk:
+                                new_entry = pd.DataFrame([{
+                                    "Nom Joker": clean_jk_name, "Joueur Rattaché": "Aucun",
+                                    "Note Globale": num_s, "Attaque": num_s, "Défense": num_s,
+                                    "Gardien": 1, "Collectif": num_s, "Photo": ""
+                                }])
+                                st.session_state.jokers_db = pd.concat([st.session_state.jokers_db, new_entry], ignore_index=True)
+                                save_jokers_df(st.session_state.jokers_db)
+                                st.session_state.jokers_editor_version += 1
+                            st.rerun()
+
+    regular_players_df = st.session_state.players_df[st.session_state.players_df["Nom du Joueur"].isin(selected_names)].copy()
+    regular_players_df['is_joker'] = False
+    raw_match_players_list = regular_players_df.to_dict(orient='records') + st.session_state.match_jokers_list
+    raw_match_names = [p["Nom du Joueur"] for p in raw_match_players_list]
+
+    # Nettoie automatiquement les modificateurs d'un joueur qui a été décoché
+    for stale_name in [k for k in st.session_state.match_modifiers if k not in raw_match_names]:
+        st.session_state.match_modifiers.pop(stale_name, None)
+
+    st.write("---")
+    st.subheader(f"3. Forme, Fatigue ou Blessure des Convoqués ({total_players_count} sélectionnés)")
+
+    if not raw_match_names:
+        st.caption("Sélectionne d'abord les joueurs présents (ou des jokers) ci-dessus pour appliquer un malus/bonus.")
+    else:
         apply_health_mod = st.checkbox(
             "🩺 Appliquer une modification d'attributs (malade / fatigué / blessure)",
             value=bool(st.session_state.match_modifiers),
@@ -827,9 +933,6 @@ with tab1:
         )
 
         if apply_health_mod:
-            joker_names_for_mod = [j["Nom du Joueur"] for j in st.session_state.match_jokers_list]
-            eligible_mod_players = sorted(list(set(all_names + joker_names_for_mod)))
-
             states_df = st.session_state.injuries_states_df
             state_labels = states_df["État / Blessure"].tolist() if not states_df.empty else ["Fatigué"]
             state_options = state_labels + ["✍️ Autre / Blessure personnalisée"]
@@ -837,8 +940,8 @@ with tab1:
             c_m1, c_m2 = st.columns(2)
             with c_m1:
                 target_mod_player = st.selectbox(
-                    "Joueur concerné :",
-                    options=eligible_mod_players,
+                    "Joueur convoqué concerné :",
+                    options=sorted(raw_match_names),
                     key="sel_mod_player_convoc",
                 )
             with c_m2:
@@ -945,123 +1048,14 @@ with tab1:
                 st.session_state.match_modifiers.clear()
                 st.rerun()
 
-    st.subheader("1. Sélection des joueurs réguliers présents")
-    for name in all_names:
-        key = f"chk_p_{name}"
-        if key not in st.session_state:
-            st.session_state[key] = (name in st.session_state.auto_selected)
-
-    selected_names = []
-    cols = st.columns(3)
-    for idx, name in enumerate(all_names):
-        col = cols[idx % 3]
-        key = f"chk_p_{name}"
-        has_photo = " 📸" if get_player_photo_path(name) else ""
-        has_mod = " 🩺" if name in st.session_state.match_modifiers else ""
-        if col.checkbox(f"{name}{has_photo}{has_mod}", key=key):
-            selected_names.append(name)
-            st.session_state.auto_selected.add(name)
-        else:
-            st.session_state.auto_selected.discard(name)
-
-    nb_regulars = len(selected_names)
-    nb_jokers = len(st.session_state.match_jokers_list)
-    total_players_count = nb_regulars + nb_jokers
-
-    st.write("---")
-    st.subheader(f"2. Jokers / Invités du Jour ({nb_jokers})")
-
-    if st.session_state.match_jokers_list:
-        for idx_jk, jk in enumerate(st.session_state.match_jokers_list):
-            c_txt, c_del = st.columns([5, 1])
-            with c_txt:
-                p_status = "📸" if get_player_photo_path(jk['Nom du Joueur']) else ""
-                m_status = "🩺" if jk['Nom du Joueur'] in st.session_state.match_modifiers else ""
-                st.info(f"🃏 **{jk['Nom du Joueur']}** {p_status}{m_status} — Notes : Att {jk['Attaque']} | Déf {jk['Défense']} | Gk {jk['Gardien']} | Col {jk['Collectif']}")
-            with c_del:
-                if st.button("❌", key=f"del_match_jk_{idx_jk}"):
-                    st.session_state.match_jokers_list.pop(idx_jk)
-                    st.rerun()
-
-    if total_players_count < 10:
-        with st.expander("➕ Ajouter un Joker au match", expanded=True):
-            jokers_db = st.session_state.jokers_db
-            has_db_jokers = not jokers_db.empty and "Nom Joker" in jokers_db.columns
-            mode_choice = st.radio("Source du Joker :", ["Sélectionner depuis la BDD Jokers", "Saisir un nouveau Joker"] if has_db_jokers else ["Saisir un nouveau Joker"], horizontal=True, key="joker_source_mode_tab1")
-
-            if mode_choice == "Sélectionner depuis la BDD Jokers":
-                db_joker_names = sorted(jokers_db["Nom Joker"].dropna().unique().tolist())
-                current_jk_names = [j["Nom du Joueur"] for j in st.session_state.match_jokers_list]
-                available_db_names = [n for n in db_joker_names if f"Joker {n}" not in current_jk_names and n not in current_jk_names]
-
-                if available_db_names:
-                    chosen_jk_name = st.selectbox("Choisir le Joker :", options=available_db_names, key="sel_joker_from_db_tab1")
-                    jk_data = jokers_db[jokers_db["Nom Joker"] == chosen_jk_name].iloc[0]
-                    if st.button("➕ Ajouter ce Joker au match", key="btn_add_joker_db_tab1", type="primary"):
-                        st.session_state.match_jokers_list.append({
-                            "Nom du Joueur": f"Joker {chosen_jk_name}" if not chosen_jk_name.startswith("Joker") else chosen_jk_name,
-                            "Attaque": text_to_score(jk_data.get("Attaque", 5)),
-                            "Défense": text_to_score(jk_data.get("Défense", 5)),
-                            "Gardien": text_to_score(jk_data.get("Gardien", 1)),
-                            "Collectif": text_to_score(jk_data.get("Collectif", 5)),
-                            "Surnoms": "",
-                            "is_joker": True
-                        })
-                        st.rerun()
-            else:
-                with st.form("form_add_manual_joker_tab1"):
-                    new_jk_name = st.text_input("Prénom du Joker", value=f"Joker {nb_jokers + 1}")
-                    new_jk_score = st.number_input("Note Globale (1-10)", min_value=1, max_value=10, value=5)
-                    save_to_db_chk = st.checkbox("Enregistrer aussi dans la BDD Jokers", value=True)
-
-                    if st.form_submit_button("➕ Ajouter ce Joker au match"):
-                        if new_jk_name.strip():
-                            clean_jk_name = new_jk_name.strip()
-                            final_name = f"Joker {clean_jk_name}" if not clean_jk_name.startswith("Joker") else clean_jk_name
-                            num_s = text_to_score(new_jk_score)
-
-                            st.session_state.match_jokers_list.append({
-                                "Nom du Joueur": final_name,
-                                "Attaque": num_s, "Défense": num_s, "Gardien": 1, "Collectif": num_s,
-                                "Surnoms": "", "is_joker": True
-                            })
-
-                            if save_to_db_chk:
-                                new_entry = pd.DataFrame([{
-                                    "Nom Joker": clean_jk_name, "Joueur Rattaché": "Aucun",
-                                    "Note Globale": num_s, "Attaque": num_s, "Défense": num_s,
-                                    "Gardien": 1, "Collectif": num_s, "Photo": ""
-                                }])
-                                st.session_state.jokers_db = pd.concat([st.session_state.jokers_db, new_entry], ignore_index=True)
-                                save_jokers_df(st.session_state.jokers_db)
-                                st.session_state.jokers_editor_version += 1
-                            st.rerun()
-
-    regular_players_df = st.session_state.players_df[st.session_state.players_df["Nom du Joueur"].isin(selected_names)].copy()
-    regular_players_df['is_joker'] = False
-    raw_match_players_list = regular_players_df.to_dict(orient='records') + st.session_state.match_jokers_list
     all_match_players_list = apply_modifiers_to_players(raw_match_players_list, st.session_state.match_modifiers)
     all_match_names = [p["Nom du Joueur"] for p in all_match_players_list]
 
     st.write("---")
-    st.subheader(f"3. Affinités et Oppositions ({total_players_count} / 10 joueurs)")
-
-    col_force_t1, col_force_t2 = st.columns(2)
-    with col_force_t1:
-        force_t1 = st.multiselect("🔵 Forcer ensemble Équipe 1 :", options=sorted(all_match_names), max_selections=5, key="force_t1_tab1")
-    with col_force_t2:
-        remaining_for_t2 = [n for n in sorted(all_match_names) if n not in force_t1]
-        force_t2 = st.multiselect("🔴 Forcer ensemble Équipe 2 :", options=remaining_for_t2, max_selections=5, key="force_t2_tab1")
-
-    col_j1, col_j2 = st.columns(2)
-    with col_j1:
-        j1 = st.selectbox("Séparer le joueur...", options=["Aucune restriction"] + sorted(all_match_names), key="sep_j1_tab1")
-    with col_j2:
-        remaining_options = [n for n in all_match_names if n != j1] if j1 != "Aucune restriction" else []
-        j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
+    st.subheader(f"4. Affinités et Oppositions ({total_players_count} / 10 joueurs)")
 
     # ==========================================
-    # 4. CARTES POUR CE MATCH
+    # 5. CARTES POUR CE MATCH
     # ==========================================
     st.write("---")
     st.subheader("4. Cartes pour ce Match")
