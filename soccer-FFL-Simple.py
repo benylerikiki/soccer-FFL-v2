@@ -111,7 +111,7 @@ def safe_display_photo(image_path: str, caption: str = None, width: int = 100) -
 
 
 # --- GESTION DES MINIATURES DE PRÉVISUALISATION (100px) ---
-def resize_and_save_preview(source_path, target_dir=CARTE_FUT_PREV_DIR, target_width=100):
+def resize_and_save_preview(source_path, target_dir=_FUT_PREV_DIR, target_width=100):
     try:
         filename = os.path.basename(source_path)
         target_path = os.path.join(target_dir, filename)
@@ -1058,7 +1058,7 @@ with tab1:
     # 5. CARTES POUR CE MATCH
     # ==========================================
     st.write("---")
-    st.subheader("4. Cartes pour ce Match")
+    st.subheader("5. Cartes pour ce Match")
     main_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="main_use_default_cards_chk")
 
     available_cards_list = get_available_cards_list()
