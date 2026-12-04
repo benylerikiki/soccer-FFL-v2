@@ -260,7 +260,7 @@ def _render_field_composition(
         {img_tag}
         {''.join(overlay_parts)}
     </div>
-    """
+
     st.markdown(html, unsafe_allow_html=True)
 
 
