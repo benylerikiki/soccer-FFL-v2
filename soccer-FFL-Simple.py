@@ -1,3 +1,4 @@
+import base64
 import datetime
 import json
 import os
@@ -36,8 +37,10 @@ from db_sync import (
 )
 
 FIELDS_DIR = "terrains"
+FONTS_DIR = "fonts"
 PHOTOS_DIRS = ["photos", "images", "joueurs", "."]
 os.makedirs(FIELDS_DIR, exist_ok=True)
+os.makedirs(FONTS_DIR, exist_ok=True)
 
 DEFAULT_SLOTS = [
     ("T1_1", "Équipe 1 — Poste 1", 12.0, 22.0, 1.0),
@@ -51,14 +54,6 @@ DEFAULT_SLOTS = [
     ("T2_4", "Équipe 2 — Poste 4", 58.0, 74.0, 1.0),
     ("T2_5", "Équipe 2 — Poste 5", 58.0, 26.0, 1.0),
 ]
-
-FONT_OPTIONS = {
-    "Système (Défaut)": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
-    "Inter (Moderne)": "'Inter', system-ui, sans-serif",
-    "Montserrat (Sportif)": "'Montserrat', system-ui, sans-serif",
-    "Oswald (Impact / Stade)": "'Oswald', system-ui, sans-serif",
-    "Roboto Mono (Stats / Technique)": "'Roboto Mono', monospace",
-}
 
 CARD_STYLE_PRESETS = {
     "Standard": {"border": "#38bdf8", "bg": "rgba(15, 23, 42, 0.85)", "accent": "#e2e8f0", "tag_bg": "rgba(255,255,255,0.14)"},
@@ -83,6 +78,88 @@ st.set_page_config(
 )
 
 init_database()
+
+
+@st.cache_data(show_spinner=False)
+def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
+    """
+    Scanne le dossier /fonts et construit la table des polices locales (.ttf, .otf, .woff, .woff2)
+    avec encodage base64 pour injection @font-face.
+    """
+    catalog: dict[str, dict] = {}
+    if not os.path.isdir(fonts_dir):
+        return catalog
+
+    ext_meta = {
+        ".ttf": ("font/ttf", "truetype"),
+        ".otf": ("font/otf", "opentype"),
+        ".woff": ("font/woff", "woff"),
+        ".woff2": ("font/woff2", "woff2"),
+    }
+
+    for fname in sorted(os.listdir(fonts_dir)):
+        fpath = os.path.join(fonts_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        stem, ext = os.path.splitext(fname)
+        ext_l = ext.lower()
+        if ext_l not in ext_meta:
+            continue
+        mime, fmt = ext_meta[ext_l]
+        safe_family = "FFLFont_" + re.sub(r"[^a-zA-Z0-9]", "_", stem)
+        try:
+            with open(fpath, "rb") as f:
+                b64_data = base64.b64encode(f.read()).decode("ascii")
+            catalog[fname] = {
+                "file_name": fname,
+                "label": stem,
+                "family": safe_family,
+                "mime": mime,
+                "format": fmt,
+                "b64": b64_data,
+            }
+        except Exception:
+            continue
+    return catalog
+
+
+def _apply_local_font_theme(
+    fonts_catalog: dict[str, dict],
+    selected_font_file: str,
+    card_title_px: int,
+    card_radius_px: int,
+):
+    font_faces_css = []
+    for info in fonts_catalog.values():
+        font_faces_css.append(
+            f"@font-face {{"
+            f"  font-family: '{info['family']}';"
+            f"  src: url('data:{info['mime']};base64,{info['b64']}') format('{info['format']}');"
+            f"  font-weight: normal;"
+            f"  font-style: normal;"
+            f"  font-display: swap;"
+            f"}}"
+        )
+
+    active_info = fonts_catalog.get(selected_font_file)
+    if active_info is None and fonts_catalog:
+        active_info = next(iter(fonts_catalog.values()))
+
+    family_rule = (
+        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, .stTextInput, .stTextArea, .ffl-card-box, .ffl-preview-card {{ font-family: '{active_info['family']}', sans-serif !important; }}"
+        if active_info
+        else ""
+    )
+
+    css_block = (
+        "<style>"
+        f"{''.join(font_faces_css)}"
+        f"{family_rule}"
+        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; font-size: {card_title_px}px !important; }}"
+        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 10px 8px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.38); }}"
+        "</style>"
+    )
+    st.markdown(css_block, unsafe_allow_html=True)
 
 
 def _find_photo_src(photo_val: str) -> str:
@@ -255,18 +332,6 @@ def _get_card_theme(generation_label: str, special_card_label: str, use_standard
     return CARD_STYLE_PRESETS["Standard"]
 
 
-def _apply_visual_theme(font_family: str, card_title_px: int, card_radius_px: int, card_bg_alpha: float):
-    css_block = (
-        "<style>"
-        "@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Montserrat:wght@500;700;800&family=Oswald:wght@500;700&family=Roboto+Mono:wght@500;700&display=swap');"
-        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, .stTextInput, .stTextArea {{ font-family: {font_family} !important; }}"
-        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; font-size: {card_title_px}px !important; }}"
-        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 10px 8px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.38); }}"
-        "</style>"
-    )
-    st.markdown(css_block, unsafe_allow_html=True)
-
-
 def _render_players_card_preview(
     players_list: list[dict],
     generation_label: str,
@@ -316,68 +381,92 @@ def _render_card_selector_after_selection(
     prefix: str,
     gen_choices: list[str],
     special_choices: list[str],
-    default_standard_key: str,
-    default_gen_key: str,
-    default_sp_key: str,
+    state_std_key: str,
+    state_gen_key: str,
+    state_sp_key: str,
 ) -> tuple[bool, str, str]:
     """
-    Affiche le bloc de choix de carte/génération APRÈS sélection des joueurs ou d'un match :
+    Bloc de sélection des cartes placé APRÈS la sélection des joueurs ou d'un match :
     - Case à cocher pour utiliser les standards
-    - Bouton pour tirer au sort une génération (Random génération)
-    - Sélection manuelle de génération et carte spéciale
+    - Bouton random génération
+    - Sélection manuelle génération / carte spéciale
+    Utilise des clés de widgets distinctes des clés d'état internes pour éviter tout conflit Streamlit.
     """
-    if default_standard_key not in st.session_state:
-        st.session_state[default_standard_key] = False
-    if default_gen_key not in st.session_state:
-        st.session_state[default_gen_key] = "Aucune"
-    if default_sp_key not in st.session_state:
-        st.session_state[default_sp_key] = "Standard"
+    if state_std_key not in st.session_state:
+        st.session_state[state_std_key] = False
+    if state_gen_key not in st.session_state:
+        st.session_state[state_gen_key] = "Aucune"
+    if state_sp_key not in st.session_state:
+        st.session_state[state_sp_key] = "Standard"
 
     st.markdown("#### 🃏 Choix des cartes / générations")
+
+    w_std_key = f"{prefix}_w_std"
+    w_gen_key = f"{prefix}_w_gen"
+    w_sp_key = f"{prefix}_w_sp"
+
+    def _on_std_change():
+        st.session_state[state_std_key] = bool(st.session_state[w_std_key])
+
+    def _on_gen_change():
+        st.session_state[state_gen_key] = st.session_state[w_gen_key]
+
+    def _on_sp_change():
+        st.session_state[state_sp_key] = st.session_state[w_sp_key]
+
+    def _on_random_click(pool_gens: list[str]):
+        if pool_gens:
+            picked = random.choice(pool_gens)
+            st.session_state[state_gen_key] = picked
+            st.session_state[w_gen_key] = picked
 
     top_c1, top_c2, top_c3 = st.columns([1.4, 1.3, 2.3])
     with top_c1:
         use_std = st.checkbox(
             "Utiliser les cartes standards",
-            key=default_standard_key,
+            value=bool(st.session_state[state_std_key]),
+            key=w_std_key,
+            on_change=_on_std_change,
         )
 
     random_pool = [g for g in gen_choices if g and g != "Aucune"]
     with top_c2:
-        if st.button("🎲 Random génération", disabled=use_std or not random_pool, key=f"{prefix}_btn_random_gen"):
-            picked = random.choice(random_pool)
-            st.session_state[default_gen_key] = picked
-            st.session_state[f"{prefix}_gen_select"] = picked
-            st.rerun()
+        st.button(
+            "🎲 Random génération",
+            disabled=use_std or not random_pool,
+            key=f"{prefix}_btn_random_gen",
+            on_click=_on_random_click,
+            args=(random_pool,),
+        )
 
     with top_c3:
-        cur_g = st.session_state.get(default_gen_key, "Aucune")
+        cur_g = st.session_state.get(state_gen_key, "Aucune")
         if cur_g not in gen_choices:
             cur_g = "Aucune"
-        if f"{prefix}_gen_select" not in st.session_state or st.session_state[f"{prefix}_gen_select"] not in gen_choices:
-            st.session_state[f"{prefix}_gen_select"] = cur_g
+            st.session_state[state_gen_key] = cur_g
         sel_g = st.selectbox(
             "Génération (sélection manuelle) :",
             options=gen_choices,
+            index=gen_choices.index(cur_g),
             disabled=use_std,
-            key=f"{prefix}_gen_select",
+            key=w_gen_key,
+            on_change=_on_gen_change,
         )
-        st.session_state[default_gen_key] = sel_g
 
-    cur_s = st.session_state.get(default_sp_key, "Standard")
+    cur_s = st.session_state.get(state_sp_key, "Standard")
     if cur_s not in special_choices:
         cur_s = "Standard"
-    if f"{prefix}_sp_select" not in st.session_state or st.session_state[f"{prefix}_sp_select"] not in special_choices:
-        st.session_state[f"{prefix}_sp_select"] = cur_s
+        st.session_state[state_sp_key] = cur_s
     sel_s = st.selectbox(
         "Type / Carte spéciale (sélection manuelle) :",
         options=special_choices,
+        index=special_choices.index(cur_s),
         disabled=use_std,
-        key=f"{prefix}_sp_select",
+        key=w_sp_key,
+        on_change=_on_sp_change,
     )
-    st.session_state[default_sp_key] = sel_s
 
-    return use_std, st.session_state[default_gen_key], st.session_state[default_sp_key]
+    return bool(use_std), str(sel_g), str(sel_s)
 
 
 def _render_field_composition(
@@ -565,14 +654,18 @@ def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: 
 
 st.title("⚽ Soccer FFL Kompo")
 
-if "ui_font_choice" not in st.session_state:
-    st.session_state["ui_font_choice"] = "Système (Défaut)"
+fonts_catalog = _load_local_fonts_catalog(FONTS_DIR)
+font_file_keys = list(fonts_catalog.keys())
+
+if "ui_font_file" not in st.session_state:
+    st.session_state["ui_font_file"] = font_file_keys[0] if font_file_keys else ""
+elif font_file_keys and st.session_state["ui_font_file"] not in fonts_catalog:
+    st.session_state["ui_font_file"] = font_file_keys[0]
+
 if "ui_card_font_px" not in st.session_state:
     st.session_state["ui_card_font_px"] = 11
 if "ui_card_radius_px" not in st.session_state:
     st.session_state["ui_card_radius_px"] = 10
-if "ui_card_alpha" not in st.session_state:
-    st.session_state["ui_card_alpha"] = 0.82
 if "ui_generation" not in st.session_state:
     st.session_state["ui_generation"] = "Aucune"
 if "ui_special_card" not in st.session_state:
@@ -600,11 +693,11 @@ if not cards_cfg_df.empty and "Carte" in cards_cfg_df.columns:
         if cs and cs not in special_choices:
             special_choices.append(cs)
 
-_apply_visual_theme(
-    font_family=FONT_OPTIONS.get(st.session_state["ui_font_choice"], FONT_OPTIONS["Système (Défaut)"]),
+_apply_local_font_theme(
+    fonts_catalog=fonts_catalog,
+    selected_font_file=st.session_state["ui_font_file"],
     card_title_px=int(st.session_state["ui_card_font_px"]),
     card_radius_px=int(st.session_state["ui_card_radius_px"]),
-    card_bg_alpha=float(st.session_state["ui_card_alpha"]),
 )
 
 tab_match, tab_players, tab_jokers, tab_states, tab_calib, tab_history = st.tabs([
@@ -628,6 +721,30 @@ else:
     st.session_state["selected_players_list"] = [
         p for p in st.session_state["selected_players_list"] if p in player_names
     ]
+
+
+def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fonts) :"):
+    if not font_file_keys:
+        st.caption(f"Aucune police trouvée dans `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
+        return st.session_state["ui_font_file"]
+
+    cur_f = st.session_state.get("ui_font_file", font_file_keys[0])
+    if cur_f not in font_file_keys:
+        cur_f = font_file_keys[0]
+        st.session_state["ui_font_file"] = cur_f
+
+    def _on_font_select():
+        st.session_state["ui_font_file"] = st.session_state[widget_key]
+
+    return st.selectbox(
+        label,
+        options=font_file_keys,
+        index=font_file_keys.index(cur_f),
+        format_func=lambda fk: f"{fonts_catalog[fk]['label']} ({fk})",
+        key=widget_key,
+        on_change=_on_font_select,
+    )
+
 
 # ==============================================================================
 # ONGLET 1 : COMPOSITION & MATCH
@@ -765,29 +882,20 @@ with tab_match:
             "HasPhoto": _has_player_photo(ph),
         })
 
-    # ÉTAPE 2 (APRÈS sélection des joueurs) : Choix des cartes (Standards / Random génération / Manuel) + Police & Terrain
+    # ÉTAPE 2 (APRÈS sélection des joueurs) : Choix des cartes (Standards / Random / Manuel) + Police (/fonts) & Terrain
     st.divider()
     use_std_match, cur_gen_match, cur_sp_match = _render_card_selector_after_selection(
         prefix="match",
         gen_choices=gen_choices,
         special_choices=special_choices,
-        default_standard_key="ui_use_standard",
-        default_gen_key="ui_generation",
-        default_sp_key="ui_special_card",
+        state_std_key="ui_use_standard",
+        state_gen_key="ui_generation",
+        state_sp_key="ui_special_card",
     )
 
     opt_c1, opt_c2 = st.columns([1.5, 1.5])
     with opt_c1:
-        font_keys = list(FONT_OPTIONS.keys())
-        chosen_font_match = st.selectbox(
-            "🔤 Police :",
-            options=font_keys,
-            index=font_keys.index(st.session_state["ui_font_choice"]) if st.session_state["ui_font_choice"] in font_keys else 0,
-            key="match_font_select",
-        )
-        if chosen_font_match != st.session_state["ui_font_choice"]:
-            st.session_state["ui_font_choice"] = chosen_font_match
-            st.rerun()
+        _render_local_font_selectbox(widget_key="match_w_font", label="🔤 Police (/fonts) :")
 
     with opt_c2:
         chosen_match_field = st.selectbox(
@@ -930,7 +1038,7 @@ with tab_calib:
         "🏟️ Terrain & Positions 3D",
         "🧬 Générations",
         "🃏 Cartes Spéciales",
-        "🔤 Police & Style Cartes",
+        "🔤 Police (/fonts) & Style Cartes",
     ])
 
     with sub_t1:
@@ -1133,28 +1241,19 @@ with tab_calib:
             st.rerun()
 
     with sub_t4:
-        st.caption("Personnalise la police de l'interface, la taille du texte dans les cartes et l'arrondi/opacité des cartes.")
+        st.caption(f"Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2) et ajuste le style des cartes.")
         f_cols = st.columns(2)
         with f_cols[0]:
-            font_keys = list(FONT_OPTIONS.keys())
-            cur_font = st.session_state.get("ui_font_choice", font_keys[0])
-            idx_font = font_keys.index(cur_font) if cur_font in font_keys else 0
-            new_font = st.selectbox("Police d'écriture :", options=font_keys, index=idx_font, key="sel_ui_font")
+            _render_local_font_selectbox(widget_key="calib_w_font", label="Police du dossier /fonts :")
         with f_cols[1]:
             new_card_px = st.slider("Taille texte cartes (px) :", min_value=9, max_value=18, value=int(st.session_state.get("ui_card_font_px", 11)), step=1, key="sld_card_font_px")
 
-        r_cols = st.columns(2)
-        with r_cols[0]:
-            new_radius = st.slider("Arrondi des cartes (px) :", min_value=0, max_value=24, value=int(st.session_state.get("ui_card_radius_px", 10)), step=1, key="sld_card_radius_px")
-        with r_cols[1]:
-            new_alpha = st.slider("Opacité fond des cartes :", min_value=0.35, max_value=1.0, value=float(st.session_state.get("ui_card_alpha", 0.82)), step=0.05, key="sld_card_alpha")
+        new_radius = st.slider("Arrondi des cartes (px) :", min_value=0, max_value=24, value=int(st.session_state.get("ui_card_radius_px", 10)), step=1, key="sld_card_radius_px")
 
-        if st.button("✨ Appliquer la police & le style", type="primary", key="btn_apply_font_style"):
-            st.session_state["ui_font_choice"] = new_font
+        if st.button("✨ Appliquer le style des cartes", type="primary", key="btn_apply_font_style"):
             st.session_state["ui_card_font_px"] = new_card_px
             st.session_state["ui_card_radius_px"] = new_radius
-            st.session_state["ui_card_alpha"] = new_alpha
-            st.success("Style et police appliqués.")
+            st.success("Style des cartes appliqué.")
             st.rerun()
 
 # ==============================================================================
@@ -1197,9 +1296,9 @@ with tab_history:
             prefix="hist",
             gen_choices=gen_choices,
             special_choices=special_choices,
-            default_standard_key="hist_use_standard",
-            default_gen_key="hist_generation",
-            default_sp_key="hist_special_card",
+            state_std_key="hist_use_standard",
+            state_gen_key="hist_generation",
+            state_sp_key="hist_special_card",
         )
 
         hc_f, hc_p = st.columns([1.5, 1.5])
@@ -1211,13 +1310,7 @@ with tab_history:
                 key="hist_regen_field",
             )
         with hc_p:
-            font_keys = list(FONT_OPTIONS.keys())
-            regen_font = st.selectbox(
-                "🔤 Police :",
-                options=font_keys,
-                index=font_keys.index(st.session_state["ui_font_choice"]) if st.session_state["ui_font_choice"] in font_keys else 0,
-                key="hist_regen_font",
-            )
+            _render_local_font_selectbox(widget_key="hist_w_font", label="🔤 Police (/fonts) :")
 
         # 3. Aperçu des cartes AVANT régénération du match
         st.markdown("#### 👀 Aperçu des cartes avant régénération du match")
@@ -1229,33 +1322,47 @@ with tab_history:
             cols_per_row=5,
         )
 
-        # 4. Actions de régénération
+        def _cb_regen_history_here(m_idx: int, f_key: str):
+            st.session_state["hist_active_preview_idx"] = m_idx
+            st.session_state["hist_active_field"] = f_key
+            st.session_state["hist_show_rendered_field"] = True
+
+        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_std: bool, u_gen: str, u_sp: str):
+            merged_names = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
+            st.session_state["selected_players_list"] = merged_names
+            for pname in valid_names:
+                st.session_state[f"pchk_{pname}"] = pname in merged_names
+            st.session_state["team1_comp"] = t1_list
+            st.session_state["team2_comp"] = t2_list
+            st.session_state["ui_use_standard"] = u_std
+            st.session_state["ui_generation"] = u_gen
+            st.session_state["ui_special_card"] = u_sp
+            st.session_state["match_w_std"] = u_std
+            st.session_state["match_w_gen"] = u_gen
+            st.session_state["match_w_sp"] = u_sp
+            st.session_state["hist_loaded_notice"] = True
+
+        # 4. Actions de régénération (callbacks pour éviter toute modification post-instanciation des widgets)
         r_cols = st.columns([1.4, 1.5, 2.1])
         with r_cols[0]:
-            if st.button("🔄 Régénérer ce match", type="primary", key="btn_hist_regen_apply"):
-                st.session_state["ui_use_standard"] = h_use_std
-                st.session_state["ui_generation"] = h_gen
-                st.session_state["ui_special_card"] = h_sp
-                st.session_state["ui_font_choice"] = regen_font
-                st.session_state["hist_active_preview_idx"] = sel_hist_idx
-                st.session_state["hist_active_field"] = regen_field
-                st.session_state["hist_show_rendered_field"] = True
-                st.rerun()
+            st.button(
+                "🔄 Régénérer ce match",
+                type="primary",
+                key="btn_hist_regen_apply",
+                on_click=_cb_regen_history_here,
+                args=(sel_hist_idx, regen_field),
+            )
 
         with r_cols[1]:
-            if st.button("📤 Charger dans Composition & Match", key="btn_hist_to_match"):
-                merged_names = [p["Nom"] for p in cand_all_players if p["Nom"] in player_names]
-                st.session_state["selected_players_list"] = merged_names
-                for pname in player_names:
-                    st.session_state[f"pchk_{pname}"] = pname in merged_names
-                st.session_state["team1_comp"] = cand_t1
-                st.session_state["team2_comp"] = cand_t2
-                st.session_state["ui_use_standard"] = h_use_std
-                st.session_state["ui_generation"] = h_gen
-                st.session_state["ui_special_card"] = h_sp
-                st.session_state["ui_font_choice"] = regen_font
-                st.success("Match et choix de cartes chargés dans Composition & Match.")
-                st.rerun()
+            st.button(
+                "📤 Charger dans Composition & Match",
+                key="btn_hist_to_match",
+                on_click=_cb_send_history_to_match,
+                args=(cand_t1, cand_t2, cand_all_players, player_names, h_use_std, h_gen, h_sp),
+            )
+
+        if st.session_state.pop("hist_loaded_notice", False):
+            st.success("Match, cartes et police chargés dans Composition & Match.")
 
         if st.session_state.get("hist_show_rendered_field"):
             active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
@@ -1282,7 +1389,7 @@ with tab_history:
                     pos_dict=h_pos,
                     min_height_px=560,
                     max_width_px=1200,
-                    generation_label=st.session_state.get("ui_generation", "Aucune"),
-                    special_card_label=st.session_state.get("ui_special_card", "Standard"),
-                    use_standard=st.session_state.get("ui_use_standard", False),
+                    generation_label=h_gen,
+                    special_card_label=h_sp,
+                    use_standard=h_use_std,
                 )
