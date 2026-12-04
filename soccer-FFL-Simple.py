@@ -368,6 +368,9 @@ if 'match_modifiers' not in st.session_state:
 if 'field_theme' not in st.session_state:
     st.session_state['field_theme'] = "🌿 Pelouse Tondue (Pro)"
 
+if 'teams_popup_source' not in st.session_state:
+    st.session_state['teams_popup_source'] = "match"
+
 if 'active_font_path' not in st.session_state:
     default_in_folder = os.path.join(FONTS_DIR, DEFAULT_FONT_PATH)
     if os.path.exists(default_in_folder):
@@ -638,7 +641,7 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
     return card_img
 
 
-def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None):
+def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None, override_font_path=None):
     theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
     theme = FIELD_THEMES.get(theme_key, FIELD_THEMES["🌿 Pelouse Tondue (Pro)"])
 
@@ -730,7 +733,7 @@ def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None):
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t1_card
 
-        card_img = create_player_card(chosen_path, p_name)
+        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
 
@@ -750,7 +753,7 @@ def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None):
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t2_card
 
-        card_img = create_player_card(chosen_path, p_name)
+        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
 
@@ -765,10 +768,16 @@ def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None):
 
 
 @st.dialog("Compositions du Match", width="large")
-def show_teams_popup(t1, t2, override_cards=None, field_theme_name=None):
+def show_teams_popup(t1, t2, override_cards=None, field_theme_name=None, override_font_path=None):
     chosen_theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
     st.write(f"Match équilibré généré avec succès ! 📸 — *{chosen_theme_key}*")
-    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards, field_theme_name=chosen_theme_key)
+    fig_combined = draw_combined_field(
+        t1,
+        t2,
+        override_cards=override_cards,
+        field_theme_name=chosen_theme_key,
+        override_font_path=override_font_path,
+    )
     st.pyplot(fig_combined, use_container_width=True)
 
     buf = io.BytesIO()
@@ -860,13 +869,22 @@ with col_home:
 
 if st.session_state.get("open_teams_popup", False):
     st.session_state.open_teams_popup = False
-    override = st.session_state.get('active_override_cards', None)
-    active_theme = st.session_state.get('active_field_theme', st.session_state.get('field_theme', None))
+    popup_source = st.session_state.get("teams_popup_source", "match")
+    if popup_source == "history":
+        override = st.session_state.get("active_hist_override_cards", None)
+        active_theme = st.session_state.get("active_hist_field_theme", st.session_state.get("field_theme", None))
+        active_font = st.session_state.get("active_hist_font_path", st.session_state.get("active_font_path", None))
+    else:
+        override = st.session_state.get("active_override_cards", None)
+        active_theme = st.session_state.get("active_field_theme", st.session_state.get("field_theme", None))
+        active_font = st.session_state.get("active_font_path", None)
+
     show_teams_popup(
         st.session_state.last_team1,
         st.session_state.last_team2,
         override_cards=override,
         field_theme_name=active_theme,
+        override_font_path=active_font,
     )
 
 tab1, tab_hist, tab_font, tab_calib, tab_gallery, tab2 = st.tabs([
@@ -1306,6 +1324,7 @@ with tab1:
                 st.session_state.last_team1 = best_team1
                 st.session_state.last_team2 = best_team2
                 save_match_to_history(best_team1, best_team2)
+                st.session_state.teams_popup_source = "match"
                 st.session_state.open_teams_popup = True
                 st.session_state.active_override_cards = main_override_cards if not main_use_default_cards else None
                 st.session_state.active_field_theme = match_field_theme
@@ -1332,9 +1351,131 @@ with tab_hist:
             df_h2 = pd.read_json(io.StringIO(chosen_row['Team2_JSON']))
             st.dataframe(df_h2[["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif"]], hide_index=True)
 
-        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match"):
+        with st.expander("🎨 Personnaliser les cartes, la police et le terrain pour ce match", expanded=False):
+            hist_use_custom = st.checkbox(
+                "Modifier les paramètres visuels pour ce match historique",
+                value=False,
+                key=f"hist_custom_chk_{selected_match_idx}",
+            )
+
+            hist_available_cards = get_available_cards_list()
+            hist_generations = {}
+            for c_path in hist_available_cards:
+                hist_generations.setdefault(get_card_generation(c_path), []).append(c_path)
+
+            hist_available_fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
+            if DEFAULT_FONT_PATH not in hist_available_fonts:
+                hist_available_fonts.append(DEFAULT_FONT_PATH)
+
+            default_font_file = os.path.basename(st.session_state.get("active_font_path") or DEFAULT_FONT_PATH)
+            if default_font_file not in hist_available_fonts:
+                default_font_file = hist_available_fonts[0]
+
+            hist_override_cards = None
+            hist_font_path = st.session_state.get("active_font_path", DEFAULT_FONT_PATH)
+            hist_field_theme = st.session_state.get("field_theme", list(FIELD_THEMES.keys())[0])
+
+            if hist_use_custom:
+                h_col_f, h_col_t = st.columns(2)
+                with h_col_f:
+                    chosen_h_font = st.selectbox(
+                        "Police :",
+                        options=hist_available_fonts,
+                        index=hist_available_fonts.index(default_font_file),
+                        key=f"hist_font_sel_{selected_match_idx}",
+                    )
+                    candidate_font = os.path.join(FONTS_DIR, chosen_h_font)
+                    hist_font_path = candidate_font if os.path.exists(candidate_font) else chosen_h_font
+
+                with h_col_t:
+                    h_theme_names = list(FIELD_THEMES.keys())
+                    def_t_idx = h_theme_names.index(hist_field_theme) if hist_field_theme in h_theme_names else 0
+                    hist_field_theme = st.selectbox(
+                        "Terrain :",
+                        options=h_theme_names,
+                        index=def_t_idx,
+                        key=f"hist_theme_sel_{selected_match_idx}",
+                    )
+
+                h_card_mode = st.radio(
+                    "Cartes du match :",
+                    ["Manuel (Équipe par Équipe)", "Aléatoire par Génération FUT / FC"],
+                    horizontal=True,
+                    key=f"hist_card_mode_{selected_match_idx}",
+                )
+
+                cur_t1_card = st.session_state.get("global_card_t1", "card_blue.png")
+                cur_t2_card = st.session_state.get("global_card_t2", "card_red.png")
+                cur_jk_card = st.session_state.get("global_card_joker", "card_yellow.png")
+
+                if h_card_mode == "Manuel (Équipe par Équipe)":
+                    hc1, hc2, hc3 = st.columns(3)
+                    with hc1:
+                        idx_1 = hist_available_cards.index(cur_t1_card) if cur_t1_card in hist_available_cards else 0
+                        hc_t1 = st.selectbox("Carte Équipe 1 :", options=hist_available_cards, index=idx_1, key=f"hist_c1_{selected_match_idx}")
+                    with hc2:
+                        idx_2 = hist_available_cards.index(cur_t2_card) if cur_t2_card in hist_available_cards else 0
+                        hc_t2 = st.selectbox("Carte Équipe 2 :", options=hist_available_cards, index=idx_2, key=f"hist_c2_{selected_match_idx}")
+                    with hc3:
+                        idx_3 = hist_available_cards.index(cur_jk_card) if cur_jk_card in hist_available_cards else 0
+                        hc_jk = st.selectbox("Carte Jokers :", options=hist_available_cards, index=idx_3, key=f"hist_cjk_{selected_match_idx}")
+
+                    if len({hc_t1, hc_t2, hc_jk}) < 3:
+                        st.warning("⚠️ Attention : au moins deux cartes sélectionnées sont identiques.")
+
+                    hist_override_cards = {"t1": hc_t1, "t2": hc_t2, "joker": hc_jk}
+                else:
+                    h_gen_keys = list(hist_generations.keys())
+                    sel_h_gen = st.selectbox("Génération / série :", options=h_gen_keys, key=f"hist_gen_{selected_match_idx}")
+                    rnd_state_key = f"hist_rnd_pack_{selected_match_idx}"
+
+                    c_hr1, c_hr2 = st.columns(2)
+                    with c_hr1:
+                        if st.button("🎲 3 cartes dans cette génération", key=f"hist_btn_rnd_gen_{selected_match_idx}", use_container_width=True):
+                            picked = pick_distinct_cards(hist_generations[sel_h_gen], hist_available_cards, 3)
+                            st.session_state[rnd_state_key] = {"t1": picked[0], "t2": picked[1], "joker": picked[2], "gen": sel_h_gen}
+                            st.rerun()
+                    with c_hr2:
+                        if st.button("✨ Génération & 3 cartes auto", key=f"hist_btn_rnd_auto_{selected_match_idx}", use_container_width=True):
+                            elig = [g for g, cs in hist_generations.items() if len(set(cs)) >= 3]
+                            g_auto = random.choice(elig if elig else h_gen_keys)
+                            picked = pick_distinct_cards(hist_generations[g_auto], hist_available_cards, 3)
+                            st.session_state[rnd_state_key] = {"t1": picked[0], "t2": picked[1], "joker": picked[2], "gen": g_auto}
+                            st.rerun()
+
+                    if rnd_state_key not in st.session_state:
+                        picked = pick_distinct_cards(hist_generations[sel_h_gen], hist_available_cards, 3)
+                        st.session_state[rnd_state_key] = {"t1": picked[0], "t2": picked[1], "joker": picked[2], "gen": sel_h_gen}
+
+                    pack_h = st.session_state[rnd_state_key]
+                    hist_override_cards = {"t1": pack_h["t1"], "t2": pack_h["t2"], "joker": pack_h["joker"]}
+                    st.caption(f"Génération tirée : **{pack_h['gen']}** (3 cartes distinctes)")
+
+                sample_h_name = str(df_h1["Nom du Joueur"].iloc[0]) if not df_h1.empty else "Antho"
+                hp_cols = st.columns(3)
+                for idx_hp, (lbl_hp, p_hp) in enumerate([
+                    ("🔵 Équipe 1", hist_override_cards["t1"]),
+                    ("🔴 Équipe 2", hist_override_cards["t2"]),
+                    ("🃏 Jokers", hist_override_cards["joker"]),
+                ]):
+                    with hp_cols[idx_hp]:
+                        st.caption(f"{lbl_hp} — `{os.path.basename(p_hp)}`")
+                        img_hp = create_player_card(p_hp, sample_h_name, is_custom_fut=False, override_font_path=hist_font_path)
+                        if img_hp:
+                            st.image(img_hp, width=130)
+
+        if st.button("🔄 Re-générer ce match", key="btn_regen_hist_match", type="primary"):
             st.session_state.last_team1 = df_h1
             st.session_state.last_team2 = df_h2
+            st.session_state.teams_popup_source = "history"
+            if hist_use_custom:
+                st.session_state.active_hist_override_cards = hist_override_cards
+                st.session_state.active_hist_font_path = hist_font_path
+                st.session_state.active_hist_field_theme = hist_field_theme
+            else:
+                st.session_state.active_hist_override_cards = None
+                st.session_state.active_hist_font_path = st.session_state.get("active_font_path", DEFAULT_FONT_PATH)
+                st.session_state.active_hist_field_theme = st.session_state.get("field_theme", list(FIELD_THEMES.keys())[0])
             st.session_state.open_teams_popup = True
             st.rerun()
 
