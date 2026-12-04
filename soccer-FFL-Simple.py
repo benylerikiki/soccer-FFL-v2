@@ -39,6 +39,8 @@ from db_sync import (
 FIELDS_DIR = "terrains"
 FONTS_DIR = "fonts"
 PHOTOS_DIRS = ["photos", "images", "joueurs", "."]
+DEFAULT_FONT_FILENAME = "Dusha-FIFA WorldCup 2018.ttf"
+
 os.makedirs(FIELDS_DIR, exist_ok=True)
 os.makedirs(FONTS_DIR, exist_ok=True)
 
@@ -56,19 +58,84 @@ DEFAULT_SLOTS = [
 ]
 
 CARD_STYLE_PRESETS = {
-    "Standard": {"border": "#38bdf8", "bg": "rgba(15, 23, 42, 0.85)", "accent": "#e2e8f0", "tag_bg": "rgba(255,255,255,0.14)"},
-    "fc-27": {"border": "#22d3ee", "bg": "linear-gradient(155deg, rgba(8,47,73,0.92), rgba(15,23,42,0.92))", "accent": "#67e8f9", "tag_bg": "rgba(34,211,238,0.2)"},
-    "fc-26": {"border": "#34d399", "bg": "linear-gradient(155deg, rgba(6,78,59,0.92), rgba(15,23,42,0.92))", "accent": "#6ee7b7", "tag_bg": "rgba(52,211,153,0.2)"},
-    "fut-25": {"border": "#a78bfa", "bg": "linear-gradient(155deg, rgba(46,16,101,0.92), rgba(15,23,42,0.92))", "accent": "#c4b5fd", "tag_bg": "rgba(167,139,250,0.22)"},
-    "fut-24": {"border": "#f472b6", "bg": "linear-gradient(155deg, rgba(131,24,67,0.92), rgba(15,23,42,0.92))", "accent": "#f9a8d4", "tag_bg": "rgba(244,114,182,0.22)"},
-    "fut-23": {"border": "#fbbf24", "bg": "linear-gradient(155deg, rgba(120,53,15,0.92), rgba(15,23,42,0.92))", "accent": "#fcd34d", "tag_bg": "rgba(251,191,36,0.22)"},
-    "fut-22": {"border": "#60a5fa", "bg": "linear-gradient(155deg, rgba(30,58,138,0.92), rgba(15,23,42,0.92))", "accent": "#93c5fd", "tag_bg": "rgba(96,165,250,0.22)"},
-    "fut-21": {"border": "#f87171", "bg": "linear-gradient(155deg, rgba(127,29,29,0.92), rgba(15,23,42,0.92))", "accent": "#fca5a5", "tag_bg": "rgba(248,113,113,0.22)"},
-    "fut-20": {"border": "#e2e8f0", "bg": "linear-gradient(155deg, rgba(30,41,59,0.94), rgba(15,23,42,0.94))", "accent": "#f8fafc", "tag_bg": "rgba(226,232,240,0.2)"},
-    "card": {"border": "#c084fc", "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))", "accent": "#e9d5ff", "tag_bg": "rgba(192,132,252,0.22)"},
-    "TOTW": {"border": "#eab308", "bg": "linear-gradient(160deg, rgba(24,24,27,0.96), rgba(66,32,6,0.94))", "accent": "#fde047", "tag_bg": "rgba(234,179,8,0.25)"},
-    "Hero": {"border": "#fb923c", "bg": "linear-gradient(160deg, rgba(67,20,7,0.94), rgba(15,23,42,0.94))", "accent": "#fdba74", "tag_bg": "rgba(251,146,60,0.25)"},
-    "Icone": {"border": "#f5f5f4", "bg": "linear-gradient(160deg, rgba(41,37,36,0.95), rgba(28,25,23,0.95))", "accent": "#fafaf9", "tag_bg": "rgba(245,245,244,0.22)"},
+    "Standard": {
+        "border": "#38bdf8",
+        "bg": "rgba(15, 23, 42, 0.85)",
+        "accent": "#e2e8f0",
+        "tag_bg": "rgba(255,255,255,0.14)",
+    },
+    "fc-27": {
+        "border": "#22d3ee",
+        "bg": "linear-gradient(155deg, rgba(8,47,73,0.92), rgba(15,23,42,0.92))",
+        "accent": "#67e8f9",
+        "tag_bg": "rgba(34,211,238,0.2)",
+    },
+    "fc-26": {
+        "border": "#34d399",
+        "bg": "linear-gradient(155deg, rgba(6,78,59,0.92), rgba(15,23,42,0.92))",
+        "accent": "#6ee7b7",
+        "tag_bg": "rgba(52,211,153,0.2)",
+    },
+    "fut-25": {
+        "border": "#a78bfa",
+        "bg": "linear-gradient(155deg, rgba(46,16,101,0.92), rgba(15,23,42,0.92))",
+        "accent": "#c4b5fd",
+        "tag_bg": "rgba(167,139,250,0.22)",
+    },
+    "fut-24": {
+        "border": "#f472b6",
+        "bg": "linear-gradient(155deg, rgba(131,24,67,0.92), rgba(15,23,42,0.92))",
+        "accent": "#f9a8d4",
+        "tag_bg": "rgba(244,114,182,0.22)",
+    },
+    "fut-23": {
+        "border": "#fbbf24",
+        "bg": "linear-gradient(155deg, rgba(120,53,15,0.92), rgba(15,23,42,0.92))",
+        "accent": "#fcd34d",
+        "tag_bg": "rgba(251,191,36,0.22)",
+    },
+    "fut-22": {
+        "border": "#60a5fa",
+        "bg": "linear-gradient(155deg, rgba(30,58,138,0.92), rgba(15,23,42,0.92))",
+        "accent": "#93c5fd",
+        "tag_bg": "rgba(96,165,250,0.22)",
+    },
+    "fut-21": {
+        "border": "#f87171",
+        "bg": "linear-gradient(155deg, rgba(127,29,29,0.92), rgba(15,23,42,0.92))",
+        "accent": "#fca5a5",
+        "tag_bg": "rgba(248,113,113,0.22)",
+    },
+    "fut-20": {
+        "border": "#e2e8f0",
+        "bg": "linear-gradient(155deg, rgba(30,41,59,0.94), rgba(15,23,42,0.94))",
+        "accent": "#f8fafc",
+        "tag_bg": "rgba(226,232,240,0.2)",
+    },
+    "card": {
+        "border": "#c084fc",
+        "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))",
+        "accent": "#e9d5ff",
+        "tag_bg": "rgba(192,132,252,0.22)",
+    },
+    "TOTW": {
+        "border": "#eab308",
+        "bg": "linear-gradient(160deg, rgba(24,24,27,0.96), rgba(66,32,6,0.94))",
+        "accent": "#fde047",
+        "tag_bg": "rgba(234,179,8,0.25)",
+    },
+    "Hero": {
+        "border": "#fb923c",
+        "bg": "linear-gradient(160deg, rgba(67,20,7,0.94), rgba(15,23,42,0.94))",
+        "accent": "#fdba74",
+        "tag_bg": "rgba(251,146,60,0.25)",
+    },
+    "Icone": {
+        "border": "#f5f5f4",
+        "bg": "linear-gradient(160deg, rgba(41,37,36,0.95), rgba(28,25,23,0.95))",
+        "accent": "#fafaf9",
+        "tag_bg": "rgba(245,245,244,0.22)",
+    },
 }
 
 st.set_page_config(
@@ -83,8 +150,8 @@ init_database()
 @st.cache_data(show_spinner=False)
 def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
     """
-    Scanne le dossier /fonts et construit la table des polices locales (.ttf, .otf, .woff, .woff2)
-    avec encodage base64 pour injection @font-face.
+    Scanne le dossier /fonts et construit le catalogue des polices locales
+    (.ttf, .otf, .woff, .woff2) avec encodage base64 pour injection @font-face.
     """
     catalog: dict[str, dict] = {}
     if not os.path.isdir(fonts_dir):
@@ -142,11 +209,15 @@ def _apply_local_font_theme(
         )
 
     active_info = fonts_catalog.get(selected_font_file)
+    if active_info is None and DEFAULT_FONT_FILENAME in fonts_catalog:
+        active_info = fonts_catalog[DEFAULT_FONT_FILENAME]
     if active_info is None and fonts_catalog:
         active_info = next(iter(fonts_catalog.values()))
 
     family_rule = (
-        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, .stTextInput, .stTextArea, .ffl-card-box, .ffl-preview-card {{ font-family: '{active_info['family']}', sans-serif !important; }}"
+        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, "
+        f".stTextInput, .stTextArea, .ffl-card-box, .ffl-preview-card "
+        f"{{ font-family: '{active_info['family']}', sans-serif !important; }}"
         if active_info
         else ""
     )
@@ -381,89 +452,61 @@ def _render_card_selector_after_selection(
     prefix: str,
     gen_choices: list[str],
     special_choices: list[str],
-    state_std_key: str,
-    state_gen_key: str,
-    state_sp_key: str,
 ) -> tuple[bool, str, str]:
     """
     Bloc de sélection des cartes placé APRÈS la sélection des joueurs ou d'un match :
     - Case à cocher pour utiliser les standards
     - Bouton random génération
     - Sélection manuelle génération / carte spéciale
-    Utilise des clés de widgets distinctes des clés d'état internes pour éviter tout conflit Streamlit.
+    Lit directement l'état des widgets Streamlit pour un aperçu instantané.
     """
-    if state_std_key not in st.session_state:
-        st.session_state[state_std_key] = False
-    if state_gen_key not in st.session_state:
-        st.session_state[state_gen_key] = "Aucune"
-    if state_sp_key not in st.session_state:
-        st.session_state[state_sp_key] = "Standard"
-
-    st.markdown("#### 🃏 Choix des cartes / générations")
-
     w_std_key = f"{prefix}_w_std"
     w_gen_key = f"{prefix}_w_gen"
     w_sp_key = f"{prefix}_w_sp"
 
-    def _on_std_change():
-        st.session_state[state_std_key] = bool(st.session_state[w_std_key])
+    if w_std_key not in st.session_state:
+        st.session_state[w_std_key] = False
+    if w_gen_key not in st.session_state or st.session_state[w_gen_key] not in gen_choices:
+        st.session_state[w_gen_key] = gen_choices[0] if gen_choices else "Aucune"
+    if w_sp_key not in st.session_state or st.session_state[w_sp_key] not in special_choices:
+        st.session_state[w_sp_key] = special_choices[0] if special_choices else "Standard"
 
-    def _on_gen_change():
-        st.session_state[state_gen_key] = st.session_state[w_gen_key]
-
-    def _on_sp_change():
-        st.session_state[state_sp_key] = st.session_state[w_sp_key]
+    st.markdown("#### 🃏 Choix des cartes / générations")
 
     def _on_random_click(pool_gens: list[str]):
         if pool_gens:
-            picked = random.choice(pool_gens)
-            st.session_state[state_gen_key] = picked
-            st.session_state[w_gen_key] = picked
+            st.session_state[w_gen_key] = random.choice(pool_gens)
 
     top_c1, top_c2, top_c3 = st.columns([1.4, 1.3, 2.3])
     with top_c1:
         use_std = st.checkbox(
             "Utiliser les cartes standards",
-            value=bool(st.session_state[state_std_key]),
             key=w_std_key,
-            on_change=_on_std_change,
         )
 
     random_pool = [g for g in gen_choices if g and g != "Aucune"]
     with top_c2:
         st.button(
             "🎲 Random génération",
-            disabled=use_std or not random_pool,
+            disabled=bool(use_std) or not random_pool,
             key=f"{prefix}_btn_random_gen",
             on_click=_on_random_click,
             args=(random_pool,),
         )
 
     with top_c3:
-        cur_g = st.session_state.get(state_gen_key, "Aucune")
-        if cur_g not in gen_choices:
-            cur_g = "Aucune"
-            st.session_state[state_gen_key] = cur_g
         sel_g = st.selectbox(
             "Génération (sélection manuelle) :",
             options=gen_choices,
-            index=gen_choices.index(cur_g),
-            disabled=use_std,
+            disabled=bool(use_std),
             key=w_gen_key,
-            on_change=_on_gen_change,
         )
 
-    cur_s = st.session_state.get(state_sp_key, "Standard")
-    if cur_s not in special_choices:
-        cur_s = "Standard"
-        st.session_state[state_sp_key] = cur_s
     sel_s = st.selectbox(
         "Type / Carte spéciale (sélection manuelle) :",
         options=special_choices,
-        index=special_choices.index(cur_s),
-        disabled=use_std,
+        disabled=bool(use_std),
         key=w_sp_key,
-        on_change=_on_sp_change,
     )
 
     return bool(use_std), str(sel_g), str(sel_s)
@@ -657,21 +700,21 @@ st.title("⚽ Soccer FFL Kompo")
 fonts_catalog = _load_local_fonts_catalog(FONTS_DIR)
 font_file_keys = list(fonts_catalog.keys())
 
-if "ui_font_file" not in st.session_state:
-    st.session_state["ui_font_file"] = font_file_keys[0] if font_file_keys else ""
-elif font_file_keys and st.session_state["ui_font_file"] not in fonts_catalog:
-    st.session_state["ui_font_file"] = font_file_keys[0]
+preferred_default_font = (
+    DEFAULT_FONT_FILENAME
+    if DEFAULT_FONT_FILENAME in fonts_catalog
+    else (font_file_keys[0] if font_file_keys else "")
+)
+
+if "ui_font_file" not in st.session_state or (
+    font_file_keys and st.session_state["ui_font_file"] not in fonts_catalog
+):
+    st.session_state["ui_font_file"] = preferred_default_font
 
 if "ui_card_font_px" not in st.session_state:
-    st.session_state["ui_card_font_px"] = 11
+    st.session_state["ui_card_font_px"] = 12
 if "ui_card_radius_px" not in st.session_state:
     st.session_state["ui_card_radius_px"] = 10
-if "ui_generation" not in st.session_state:
-    st.session_state["ui_generation"] = "Aucune"
-if "ui_special_card" not in st.session_state:
-    st.session_state["ui_special_card"] = "Standard"
-if "ui_use_standard" not in st.session_state:
-    st.session_state["ui_use_standard"] = False
 
 all_field_keys, catalog_map = _sync_local_fields_and_load_catalog()
 players_df = load_players_df()
@@ -681,7 +724,11 @@ fp_df = load_field_positions_df()
 gen_cfg_df = load_generations_config_df()
 cards_cfg_df = load_cards_config_df()
 
-gen_choices = ["Aucune"] + [str(g).strip() for g in gen_cfg_df["Génération"].tolist() if str(g).strip()] if not gen_cfg_df.empty else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]
+gen_choices = (
+    ["Aucune"] + [str(g).strip() for g in gen_cfg_df["Génération"].tolist() if str(g).strip()]
+    if not gen_cfg_df.empty
+    else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]
+)
 for g_def in ["fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]:
     if g_def not in gen_choices:
         gen_choices.append(g_def)
@@ -728,10 +775,13 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
         st.caption(f"Aucune police trouvée dans `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
         return st.session_state["ui_font_file"]
 
-    cur_f = st.session_state.get("ui_font_file", font_file_keys[0])
+    cur_f = st.session_state.get("ui_font_file", preferred_default_font)
     if cur_f not in font_file_keys:
-        cur_f = font_file_keys[0]
+        cur_f = preferred_default_font
         st.session_state["ui_font_file"] = cur_f
+
+    if widget_key not in st.session_state or st.session_state[widget_key] not in font_file_keys:
+        st.session_state[widget_key] = cur_f
 
     def _on_font_select():
         st.session_state["ui_font_file"] = st.session_state[widget_key]
@@ -739,7 +789,7 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
     return st.selectbox(
         label,
         options=font_file_keys,
-        index=font_file_keys.index(cur_f),
+        disabled=False,
         format_func=lambda fk: f"{fonts_catalog[fk]['label']} ({fk})",
         key=widget_key,
         on_change=_on_font_select,
@@ -750,7 +800,6 @@ def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fo
 # ONGLET 1 : COMPOSITION & MATCH
 # ==============================================================================
 with tab_match:
-    # ÉTAPE 1A : Analyse de convocation WhatsApp
     with st.expander("💬 Analyse de convocation WhatsApp", expanded=False):
         wa_text = st.text_area(
             "Colle ici la convocation ou les réponses WhatsApp :",
@@ -788,7 +837,6 @@ with tab_match:
                 if st.session_state.get("wa_last_unmatched"):
                     st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
 
-    # ÉTAPE 1B : Grande liste cliquable de tous les joueurs
     with st.expander("📋 Liste des joueurs à cliquer (icône 📷 si photo présente)", expanded=True):
         search_q = st.text_input(
             "Filtrer un joueur / surnom :",
@@ -882,15 +930,11 @@ with tab_match:
             "HasPhoto": _has_player_photo(ph),
         })
 
-    # ÉTAPE 2 (APRÈS sélection des joueurs) : Choix des cartes (Standards / Random / Manuel) + Police (/fonts) & Terrain
     st.divider()
     use_std_match, cur_gen_match, cur_sp_match = _render_card_selector_after_selection(
         prefix="match",
         gen_choices=gen_choices,
         special_choices=special_choices,
-        state_std_key="ui_use_standard",
-        state_gen_key="ui_generation",
-        state_sp_key="ui_special_card",
     )
 
     opt_c1, opt_c2 = st.columns([1.5, 1.5])
@@ -905,7 +949,6 @@ with tab_match:
             key="match_field_choice",
         )
 
-    # ÉTAPE 3 (AVANT génération du match) : Aperçu des cartes sélectionnées
     st.markdown("#### 👀 Aperçu des cartes sélectionnées avant génération du match")
     _render_players_card_preview(
         players_list=pool,
@@ -915,7 +958,6 @@ with tab_match:
         cols_per_row=5,
     )
 
-    # ÉTAPE 4 : Génération / Équilibrage du match
     if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
         t1, t2 = _balance_teams(pool)
         st.session_state["team1_comp"] = t1
@@ -1202,9 +1244,9 @@ with tab_calib:
                 show_grid_for_slot=True,
                 min_height_px=600,
                 max_width_px=1280,
-                generation_label=st.session_state.get("ui_generation", "Aucune"),
-                special_card_label=st.session_state.get("ui_special_card", "Standard"),
-                use_standard=st.session_state.get("ui_use_standard", False),
+                generation_label=st.session_state.get("match_w_gen", "Aucune"),
+                special_card_label=st.session_state.get("match_w_sp", "Standard"),
+                use_standard=bool(st.session_state.get("match_w_std", False)),
             )
 
             save_c1, save_c2 = st.columns([1, 1])
@@ -1241,14 +1283,28 @@ with tab_calib:
             st.rerun()
 
     with sub_t4:
-        st.caption(f"Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2) et ajuste le style des cartes.")
+        st.caption(f"Par défaut : `{DEFAULT_FONT_FILENAME}`. Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
         f_cols = st.columns(2)
         with f_cols[0]:
             _render_local_font_selectbox(widget_key="calib_w_font", label="Police du dossier /fonts :")
         with f_cols[1]:
-            new_card_px = st.slider("Taille texte cartes (px) :", min_value=9, max_value=18, value=int(st.session_state.get("ui_card_font_px", 11)), step=1, key="sld_card_font_px")
+            new_card_px = st.slider(
+                "Taille texte cartes (px) :",
+                min_value=9,
+                max_value=18,
+                value=int(st.session_state.get("ui_card_font_px", 12)),
+                step=1,
+                key="sld_card_font_px",
+            )
 
-        new_radius = st.slider("Arrondi des cartes (px) :", min_value=0, max_value=24, value=int(st.session_state.get("ui_card_radius_px", 10)), step=1, key="sld_card_radius_px")
+        new_radius = st.slider(
+            "Arrondi des cartes (px) :",
+            min_value=0,
+            max_value=24,
+            value=int(st.session_state.get("ui_card_radius_px", 10)),
+            step=1,
+            key="sld_card_radius_px",
+        )
 
         if st.button("✨ Appliquer le style des cartes", type="primary", key="btn_apply_font_style"):
             st.session_state["ui_card_font_px"] = new_card_px
@@ -1291,14 +1347,10 @@ with tab_history:
         cand_t2 = _normalize_history_team_list(h_selected_row.get("Team2_JSON", ""), h_selected_row.get("T2_Joueurs", ""), players_df)
         cand_all_players = cand_t1 + cand_t2
 
-        # 2. Choix cartes / génération APRÈS sélection du match
         h_use_std, h_gen, h_sp = _render_card_selector_after_selection(
             prefix="hist",
             gen_choices=gen_choices,
             special_choices=special_choices,
-            state_std_key="hist_use_standard",
-            state_gen_key="hist_generation",
-            state_sp_key="hist_special_card",
         )
 
         hc_f, hc_p = st.columns([1.5, 1.5])
@@ -1312,7 +1364,6 @@ with tab_history:
         with hc_p:
             _render_local_font_selectbox(widget_key="hist_w_font", label="🔤 Police (/fonts) :")
 
-        # 3. Aperçu des cartes AVANT régénération du match
         st.markdown("#### 👀 Aperçu des cartes avant régénération du match")
         _render_players_card_preview(
             players_list=cand_all_players,
@@ -1322,9 +1373,12 @@ with tab_history:
             cols_per_row=5,
         )
 
-        def _cb_regen_history_here(m_idx: int, f_key: str):
+        def _cb_regen_history_here(m_idx: int, f_key: str, u_std: bool, u_gen: str, u_sp: str):
             st.session_state["hist_active_preview_idx"] = m_idx
             st.session_state["hist_active_field"] = f_key
+            st.session_state["hist_rendered_std"] = u_std
+            st.session_state["hist_rendered_gen"] = u_gen
+            st.session_state["hist_rendered_sp"] = u_sp
             st.session_state["hist_show_rendered_field"] = True
 
         def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_std: bool, u_gen: str, u_sp: str):
@@ -1334,15 +1388,11 @@ with tab_history:
                 st.session_state[f"pchk_{pname}"] = pname in merged_names
             st.session_state["team1_comp"] = t1_list
             st.session_state["team2_comp"] = t2_list
-            st.session_state["ui_use_standard"] = u_std
-            st.session_state["ui_generation"] = u_gen
-            st.session_state["ui_special_card"] = u_sp
             st.session_state["match_w_std"] = u_std
             st.session_state["match_w_gen"] = u_gen
             st.session_state["match_w_sp"] = u_sp
             st.session_state["hist_loaded_notice"] = True
 
-        # 4. Actions de régénération (callbacks pour éviter toute modification post-instanciation des widgets)
         r_cols = st.columns([1.4, 1.5, 2.1])
         with r_cols[0]:
             st.button(
@@ -1350,7 +1400,7 @@ with tab_history:
                 type="primary",
                 key="btn_hist_regen_apply",
                 on_click=_cb_regen_history_here,
-                args=(sel_hist_idx, regen_field),
+                args=(sel_hist_idx, regen_field, h_use_std, h_gen, h_sp),
             )
 
         with r_cols[1]:
@@ -1362,7 +1412,7 @@ with tab_history:
             )
 
         if st.session_state.pop("hist_loaded_notice", False):
-            st.success("Match, cartes et police chargés dans Composition & Match.")
+            st.success("Match et choix de cartes chargés dans Composition & Match.")
 
         if st.session_state.get("hist_show_rendered_field"):
             active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
@@ -1389,7 +1439,7 @@ with tab_history:
                     pos_dict=h_pos,
                     min_height_px=560,
                     max_width_px=1200,
-                    generation_label=h_gen,
-                    special_card_label=h_sp,
-                    use_standard=h_use_std,
+                    generation_label=st.session_state.get("hist_rendered_gen", h_gen),
+                    special_card_label=st.session_state.get("hist_rendered_sp", h_sp),
+                    use_standard=bool(st.session_state.get("hist_rendered_std", h_use_std)),
                 )
