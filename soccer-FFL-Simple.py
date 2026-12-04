@@ -6,6 +6,7 @@ import random
 import re
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from db_sync import (
     DEFAULT_PHOTO_SIZE_PCT,
@@ -62,45 +63,45 @@ ALLOWED_SERIES = ["card", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut
 CARD_STYLE_PRESETS = {
     "card": {
         "border": "#c084fc",
-        "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(38, 14, 68, 0.92)",
         "accent": "#e9d5ff",
-        "tag_bg": "rgba(192,132,252,0.22)",
+        "tag_bg": "rgba(192,132,252,0.25)",
     },
     "fut-25": {
         "border": "#a78bfa",
-        "bg": "linear-gradient(155deg, rgba(46,16,101,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(36, 18, 78, 0.92)",
         "accent": "#c4b5fd",
-        "tag_bg": "rgba(167,139,250,0.22)",
+        "tag_bg": "rgba(167,139,250,0.25)",
     },
     "fut-24": {
         "border": "#f472b6",
-        "bg": "linear-gradient(155deg, rgba(131,24,67,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(85, 18, 48, 0.92)",
         "accent": "#f9a8d4",
-        "tag_bg": "rgba(244,114,182,0.22)",
+        "tag_bg": "rgba(244,114,182,0.25)",
     },
     "fut-23": {
         "border": "#fbbf24",
-        "bg": "linear-gradient(155deg, rgba(120,53,15,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(78, 38, 10, 0.92)",
         "accent": "#fcd34d",
-        "tag_bg": "rgba(251,191,36,0.22)",
+        "tag_bg": "rgba(251,191,36,0.25)",
     },
     "fut-22": {
         "border": "#60a5fa",
-        "bg": "linear-gradient(155deg, rgba(30,58,138,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(20, 42, 96, 0.92)",
         "accent": "#93c5fd",
-        "tag_bg": "rgba(96,165,250,0.22)",
+        "tag_bg": "rgba(96,165,250,0.25)",
     },
     "fut-21": {
         "border": "#f87171",
-        "bg": "linear-gradient(155deg, rgba(127,29,29,0.92), rgba(15,23,42,0.92))",
+        "bg": "rgba(86, 20, 20, 0.92)",
         "accent": "#fca5a5",
-        "tag_bg": "rgba(248,113,113,0.22)",
+        "tag_bg": "rgba(248,113,113,0.25)",
     },
     "fut-20": {
         "border": "#e2e8f0",
-        "bg": "linear-gradient(155deg, rgba(30,41,59,0.94), rgba(15,23,42,0.94))",
+        "bg": "rgba(25, 35, 52, 0.94)",
         "accent": "#f8fafc",
-        "tag_bg": "rgba(226,232,240,0.2)",
+        "tag_bg": "rgba(226,232,240,0.22)",
     },
 }
 
@@ -115,10 +116,6 @@ init_database()
 
 @st.cache_data(show_spinner=False)
 def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
-    """
-    Scanne le dossier /fonts et construit le catalogue des polices locales
-    (.ttf, .otf, .woff, .woff2) avec encodage base64 pour injection @font-face.
-    """
     catalog: dict[str, dict] = {}
     if not os.path.isdir(fonts_dir):
         return catalog
@@ -156,12 +153,7 @@ def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
     return catalog
 
 
-def _apply_local_font_theme(
-    fonts_catalog: dict[str, dict],
-    selected_font_file: str,
-    card_title_px: int,
-    card_radius_px: int,
-):
+def _get_font_face_css(fonts_catalog: dict[str, dict], selected_font_file: str) -> tuple[str, str]:
     font_faces_css = []
     for info in fonts_catalog.values():
         font_faces_css.append(
@@ -180,20 +172,23 @@ def _apply_local_font_theme(
     if active_info is None and fonts_catalog:
         active_info = next(iter(fonts_catalog.values()))
 
-    family_rule = (
-        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, "
-        f".stTextInput, .stTextArea, .ffl-card-box, .ffl-preview-card "
-        f"{{ font-family: '{active_info['family']}', sans-serif !important; }}"
-        if active_info
-        else ""
-    )
+    active_family = active_info["family"] if active_info else "sans-serif"
+    return "".join(font_faces_css), active_family
 
+
+def _apply_local_font_theme(
+    fonts_catalog: dict[str, dict],
+    selected_font_file: str,
+    card_title_px: int,
+    card_radius_px: int,
+):
+    faces_css, active_family = _get_font_face_css(fonts_catalog, selected_font_file)
     css_block = (
         "<style>"
-        f"{''.join(font_faces_css)}"
-        f"{family_rule}"
-        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; font-size: {card_title_px}px !important; }}"
-        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 10px 8px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.38); }}"
+        f"{faces_css}"
+        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, "
+        f".stTextInput, .stTextArea, .ffl-preview-card {{ font-family: '{active_family}', sans-serif !important; }}"
+        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 10px 8px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.38); font-size: {card_title_px}px; }}"
         "</style>"
     )
     st.markdown(css_block, unsafe_allow_html=True)
@@ -335,7 +330,7 @@ def _compute_team_stats(team_players: list[dict]) -> tuple[int, int, int, int]:
     return (int(att), int(dfn), int(gk), int(col))
 
 
-def _balance_teams(pool: list[dict], tries: int = 400) -> tuple[list[dict], list[dict]]:
+def _balance_teams(pool: list[dict], tries: int = 500) -> tuple[list[dict], list[dict]]:
     if not pool:
         return ([], [])
     if len(pool) == 1:
@@ -373,7 +368,7 @@ def _render_players_card_preview(
     cols_per_row: int = 5,
 ):
     if not players_list:
-        st.info("Sélectionne des joueurs pour voir l'aperçu de leurs cartes avant la génération du match.")
+        st.info("Coche des joueurs dans la liste ci-dessus pour voir l'aperçu de leurs cartes avant la génération du match.")
         return
 
     active_series = "card" if use_base_card else (generation_label if generation_label in ALLOWED_SERIES else "card")
@@ -405,12 +400,6 @@ def _render_card_selector_after_selection(
     prefix: str,
     series_choices: list[str],
 ) -> tuple[bool, str]:
-    """
-    Sélecteur placé APRÈS le choix des joueurs ou du match :
-    - Case à cocher pour utiliser la série de base `card`
-    - Bouton Random parmi les cartes `fut-*`
-    - Sélection manuelle parmi `card` et `fut-*`
-    """
     w_base_key = f"{prefix}_w_base_card"
     w_gen_key = f"{prefix}_w_gen"
 
@@ -463,10 +452,13 @@ def _render_field_composition(
     team2: list[dict],
     card_size_pct: float,
     pos_dict: dict,
+    fonts_catalog: dict[str, dict],
+    selected_font_file: str,
+    card_title_px: int = 12,
+    card_radius_px: int = 10,
     active_slot: str | None = None,
     show_grid_for_slot: bool = False,
-    min_height_px: int = 580,
-    max_width_px: int = 1280,
+    height_px: int = 620,
     generation_label: str = "card",
     use_base_card: bool = True,
 ):
@@ -475,6 +467,7 @@ def _render_field_composition(
     img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR)
     active_series = "card" if use_base_card else (generation_label if generation_label in ALLOWED_SERIES else "card")
     theme = _get_card_theme(active_series, use_base_card=use_base_card)
+    faces_css, active_family = _get_font_face_css(fonts_catalog, selected_font_file)
 
     t1_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T1_")]
     t2_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T2_")]
@@ -503,7 +496,7 @@ def _render_field_composition(
         is_active = active_slot is not None and slot_id == active_slot
         border_col = "#00f0ff" if is_active else (theme["border"] if not use_base_card else team_col)
         z_idx = 25 if is_active else 10
-        shadow_css = "0 0 16px rgba(0,240,255,0.75)" if is_active else "0 6px 14px rgba(0,0,0,0.45)"
+        shadow_css = "0 0 16px rgba(0,240,255,0.8)" if is_active else "0 6px 14px rgba(0,0,0,0.55)"
 
         note_val = p_data.get("Note", "")
         tag_bits = []
@@ -511,60 +504,57 @@ def _render_field_composition(
             tag_bits.append(f"GEN {note_val}")
         tag_bits.append(active_series)
 
-        badge_html = (
-            "<span style='font-size:9px;padding:1px 6px;border-radius:999px;"
-            f"background:{theme['tag_bg']};margin-top:3px;'>{' • '.join(tag_bits)}</span>"
-        )
-
-        photo_badge = (
-            "<span style='font-size:10px;opacity:0.9;margin-bottom:2px;'>📷</span>"
-            if p_data.get("HasPhoto")
-            else ""
-        )
+        photo_badge = "📷 " if p_data.get("HasPhoto") else ""
 
         card_html = (
-            f"<div class='ffl-card-box' style='"
-            f"position:absolute;left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;"
-            f"transform:translate(-50%,-50%);border:2px solid {border_col};background:{theme['bg']};"
-            "color:#ffffff;display:flex;flex-direction:column;"
-            "align-items:center;justify-content:center;text-align:center;padding:4px;"
-            f"font-weight:700;box-shadow:{shadow_css};z-index:{z_idx};pointer-events:none;'>"
-            f"{photo_badge}"
-            f"<span style='line-height:1.15;word-break:break-word;'>{p_data['Nom']}</span>"
-            f"{badge_html}"
-            f"<span style='font-size:9px;opacity:0.75;margin-top:2px;'>{scale:.2f}x</span>"
+            f"<div class='slot-card' style='"
+            f"left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;"
+            f"border:2px solid {border_col};background:{theme['bg']};"
+            f"border-radius:{card_radius_px}px;font-size:{card_title_px}px;"
+            f"box-shadow:{shadow_css};z-index:{z_idx};'>"
+            f"<div class='slot-name'>{photo_badge}{p_data['Nom']}</div>"
+            f"<div class='slot-badge' style='color:{theme['accent']};background:{theme['tag_bg']};'>{' • '.join(tag_bits)}</div>"
+            f"<div class='slot-scale'>{scale:.2f}x</div>"
             "</div>"
         )
         overlay_parts.append(card_html)
 
         if is_active and show_grid_for_slot:
             overlay_parts.append(
-                f"<div style='position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;'></div>"
-                f"<div style='position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;'></div>"
+                f"<div style='position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.65);z-index:15;pointer-events:none;'></div>"
+                f"<div style='position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.65);z-index:15;pointer-events:none;'></div>"
             )
 
     if img_src:
         img_tag = (
             f"<img src='{img_src}' alt='{title}' "
-            "style='width:100%;height:100%;object-fit:contain;display:block;user-select:none;pointer-events:none;' />"
+            "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;display:block;pointer-events:none;z-index:1;' />"
         )
     else:
         img_tag = (
-            "<div style='width:100%;height:100%;display:flex;align-items:center;justify-content:center;"
-            f"color:rgba(255,255,255,0.45);font-size:14px;'>Aucun visuel pour « {title} »</div>"
+            "<div style='position:absolute;inset:0;display:flex;align-items:center;justify-content:center;"
+            f"color:rgba(255,255,255,0.55);font-size:14px;z-index:1;'>Aucun visuel pour « {title} »</div>"
         )
 
-    container_html = (
-        "<div style='"
-        f"position:relative;width:100%;max-width:{max_width_px}px;aspect-ratio:16/10;"
-        f"min-height:{min_height_px}px;margin:0.5rem auto 1rem auto;border-radius:14px;overflow:hidden;"
-        "background:radial-gradient(circle at center,rgba(255,255,255,0.06),rgba(0,0,0,0.34));"
-        "border:1px solid rgba(255,255,255,0.16);'>"
-        f"{img_tag}"
-        f"{''.join(overlay_parts)}"
-        "</div>"
+    full_html = (
+        "<!DOCTYPE html><html><head><style>"
+        f"{faces_css}"
+        "html, body { margin:0; padding:0; width:100%; height:100%; background:transparent; overflow:hidden; }"
+        f"* {{ box-sizing:border-box; font-family:'{active_family}', sans-serif; }}"
+        ".field-stage { position:relative; width:100%; max-width:1280px; height:100%; margin:0 auto; "
+        "border-radius:14px; overflow:hidden; background:radial-gradient(circle at center,rgba(255,255,255,0.06),rgba(0,0,0,0.38)); "
+        "border:1px solid rgba(255,255,255,0.18); }"
+        ".slot-card { position:absolute; transform:translate(-50%,-50%); color:#ffffff; "
+        "display:flex; flex-direction:column; align-items:center; justify-content:center; "
+        "text-align:center; padding:4px; font-weight:700; pointer-events:none; }"
+        ".slot-name { line-height:1.15; word-break:break-word; }"
+        ".slot-badge { font-size:9px; padding:1px 6px; border-radius:999px; margin-top:3px; white-space:nowrap; }"
+        ".slot-scale { font-size:9px; opacity:0.75; margin-top:2px; }"
+        "</style></head><body>"
+        f"<div class='field-stage'>{img_tag}{''.join(overlay_parts)}</div>"
+        "</body></html>"
     )
-    st.markdown(container_html, unsafe_allow_html=True)
+    components.html(full_html, height=height_px, scrolling=False)
 
 
 def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: pd.DataFrame) -> list[dict]:
@@ -656,9 +646,7 @@ jokers_df = load_jokers_df()
 states_df = load_injuries_states_df()
 fp_df = load_field_positions_df()
 gen_cfg_df = load_generations_config_df()
-cards_cfg_df = load_cards_config_df()
 
-# Uniquement `card` (en base) et les séries `fut-*`
 series_choices = list(ALLOWED_SERIES)
 if not gen_cfg_df.empty and "Génération" in gen_cfg_df.columns:
     for g_val in gen_cfg_df["Génération"].tolist():
@@ -688,13 +676,6 @@ photo_lookup = {}
 if not players_df.empty:
     for _, r in players_df.iterrows():
         photo_lookup[str(r["Nom du Joueur"])] = _has_player_photo(r.get("Photo", ""))
-
-if "selected_players_list" not in st.session_state:
-    st.session_state["selected_players_list"] = []
-else:
-    st.session_state["selected_players_list"] = [
-        p for p in st.session_state["selected_players_list"] if p in player_names
-    ]
 
 
 def _render_local_font_selectbox(widget_key: str, label: str = "🔤 Police (/fonts) :"):
@@ -741,7 +722,6 @@ with tab_match:
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
-                st.session_state["selected_players_list"] = det_p
                 for pname in player_names:
                     st.session_state[f"pchk_{pname}"] = pname in det_p
                 st.rerun()
@@ -751,10 +731,9 @@ with tab_match:
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
-                merged = list(dict.fromkeys(st.session_state.get("selected_players_list", []) + det_p))
-                st.session_state["selected_players_list"] = merged
-                for pname in merged:
-                    st.session_state[f"pchk_{pname}"] = True
+                for pname in det_p:
+                    if pname in player_names:
+                        st.session_state[f"pchk_{pname}"] = True
                 st.rerun()
         with wa_c3:
             if "wa_last_players" in st.session_state:
@@ -783,31 +762,17 @@ with tab_match:
         if not filtered_players:
             st.info("Aucun joueur trouvé.")
         else:
-            current_set = set(st.session_state.get("selected_players_list", []))
             grid_cols = st.columns(5)
-            changed_from_grid = False
             for idx, pname in enumerate(filtered_players):
                 chk_key = f"pchk_{pname}"
                 if chk_key not in st.session_state:
-                    st.session_state[chk_key] = pname in current_set
-
+                    st.session_state[chk_key] = False
                 has_ph = photo_lookup.get(pname, False)
                 lbl = f"{pname} 📷" if has_ph else pname
                 with grid_cols[idx % 5]:
-                    prev_val = st.session_state[chk_key]
-                    new_val = st.checkbox(lbl, key=chk_key)
-                    if new_val != prev_val:
-                        changed_from_grid = True
-                        cur_list = st.session_state.get("selected_players_list", [])
-                        if new_val and pname not in cur_list:
-                            cur_list.append(pname)
-                        elif not new_val and pname in cur_list:
-                            cur_list.remove(pname)
-                        st.session_state["selected_players_list"] = cur_list
-            if changed_from_grid:
-                st.rerun()
+                    st.checkbox(lbl, key=chk_key)
 
-    selected_players = st.session_state.get("selected_players_list", [])
+    selected_players = [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
 
     state_map = {}
     if not states_df.empty:
@@ -884,14 +849,13 @@ with tab_match:
     )
 
     if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
-        t1, t2 = _balance_teams(pool)
-        st.session_state["team1_comp"] = t1
-        st.session_state["team2_comp"] = t2
-
-    if "team1_comp" not in st.session_state or "team2_comp" not in st.session_state:
-        t1_init, t2_init = _balance_teams(pool)
-        st.session_state["team1_comp"] = t1_init
-        st.session_state["team2_comp"] = t2_init
+        if not pool:
+            st.warning("Sélectionne au moins un joueur avant de générer le match.")
+        else:
+            t1, t2 = _balance_teams(pool)
+            st.session_state["team1_comp"] = t1
+            st.session_state["team2_comp"] = t2
+            st.session_state["match_generated_ready"] = True
 
     t1 = st.session_state.get("team1_comp", [])
     t2 = st.session_state.get("team2_comp", [])
@@ -906,7 +870,7 @@ with tab_match:
         st.markdown(f"### 🔴 Équipe 2 — ATT {s2[0]} | DEF {s2[1]} | GK {s2[2]} | COL {s2[3]}")
         st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''} ({p['Note']})" for p in t2]) or "Aucun joueur")
 
-    if chosen_match_field:
+    if chosen_match_field and (t1 or t2):
         fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
         m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else 13.5
         m_pos = {}
@@ -922,13 +886,16 @@ with tab_match:
             team2=t2,
             card_size_pct=m_size,
             pos_dict=m_pos,
-            min_height_px=560,
-            max_width_px=1200,
+            fonts_catalog=fonts_catalog,
+            selected_font_file=st.session_state["ui_font_file"],
+            card_title_px=int(st.session_state["ui_card_font_px"]),
+            card_radius_px=int(st.session_state["ui_card_radius_px"]),
+            height_px=620,
             generation_label=cur_series_match,
             use_base_card=use_base_match,
         )
 
-    if st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
+    if (t1 or t2) and st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
         match_id = f"M_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
         insert_history_match(
@@ -1163,10 +1130,13 @@ with tab_calib:
                 team2=[],
                 card_size_pct=card_size_pct,
                 pos_dict=pos_dict,
+                fonts_catalog=fonts_catalog,
+                selected_font_file=st.session_state["ui_font_file"],
+                card_title_px=int(st.session_state["ui_card_font_px"]),
+                card_radius_px=int(st.session_state["ui_card_radius_px"]),
                 active_slot=active_slot,
                 show_grid_for_slot=True,
-                min_height_px=600,
-                max_width_px=1280,
+                height_px=620,
                 generation_label=cur_series_match,
                 use_base_card=use_base_match,
             )
@@ -1300,8 +1270,7 @@ with tab_history:
             st.session_state["hist_show_rendered_field"] = True
 
         def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_base: bool, u_series: str):
-            merged_names = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
-            st.session_state["selected_players_list"] = merged_names
+            merged_names = {p["Nom"] for p in all_p if p["Nom"] in valid_names}
             for pname in valid_names:
                 st.session_state[f"pchk_{pname}"] = pname in merged_names
             st.session_state["team1_comp"] = t1_list
@@ -1354,8 +1323,11 @@ with tab_history:
                     team2=ht2,
                     card_size_pct=h_size,
                     pos_dict=h_pos,
-                    min_height_px=560,
-                    max_width_px=1200,
+                    fonts_catalog=fonts_catalog,
+                    selected_font_file=st.session_state["ui_font_file"],
+                    card_title_px=int(st.session_state["ui_card_font_px"]),
+                    card_radius_px=int(st.session_state["ui_card_radius_px"]),
+                    height_px=620,
                     generation_label=st.session_state.get("hist_rendered_series", h_series),
                     use_base_card=bool(st.session_state.get("hist_rendered_base", h_use_base)),
                 )
