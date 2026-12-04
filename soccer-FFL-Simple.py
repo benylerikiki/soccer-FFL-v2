@@ -2,8 +2,7 @@ import streamlit as st
 import pandas as pd
 import os
 import shutil
-import matplotlib.pyplot as plt
-import matplotlib.patches as patches
+import json
 from PIL import Image, ImageChops, ImageDraw, ImageFont
 import io
 import itertools
@@ -16,10 +15,12 @@ from db_sync import (
     DEFAULT_PHOTO_SIZE_PCT,
     DEFAULT_PHOTO_X_PCT,
     DEFAULT_PHOTO_Y_PCT,
+    delete_field_position,
     import_generations_config_excel,
     init_database,
     insert_history_match,
     load_cards_config_df,
+    load_field_positions_df,
     load_generations_config_df,
     load_history_df,
     load_injuries_states_df,
@@ -27,6 +28,7 @@ from db_sync import (
     load_players_df,
     push_db_to_github,
     save_cards_config_df,
+    save_field_position,
     save_generations_config_df,
     save_injuries_states_df,
     save_jokers_df,
@@ -43,12 +45,29 @@ CARTE_FUT_DIR = 'carte_fut'
 CARTE_FUT_PREV_DIR = 'cartes_fut_prev'
 PHOTO_JOUEUR_DIR = 'photo_joueur'
 FONTS_DIR = 'fonts'
+TERRAINS_DIR = 'terrains'
 
-os.makedirs(FUT_CARDS_DIR, exist_ok=True)
-os.makedirs(CARTE_FUT_DIR, exist_ok=True)
-os.makedirs(CARTE_FUT_PREV_DIR, exist_ok=True)
-os.makedirs(PHOTO_JOUEUR_DIR, exist_ok=True)
-os.makedirs(FONTS_DIR, exist_ok=True)
+DEFAULT_FIELD_CARD_SIZE = 13.5  # % de la largeur de l'image terrain
+
+DEFAULT_FIELD_POSITIONS = {
+    "t1": [
+        (8.0, 50.0),   # 1. Gardien / Arrière Équipe 1
+        (23.0, 22.0),  # 2. Joueur haut-gauche Équipe 1
+        (23.0, 78.0),  # 3. Joueur bas-gauche Équipe 1
+        (40.0, 30.0),  # 4. Joueur haut-centre Équipe 1
+        (40.0, 70.0),  # 5. Joueur bas-centre Équipe 1
+    ],
+    "t2": [
+        (92.0, 50.0),  # 1. Gardien / Arrière Équipe 2
+        (77.0, 22.0),  # 2. Joueur haut-droite Équipe 2
+        (77.0, 78.0),  # 3. Joueur bas-droite Équipe 2
+        (60.0, 30.0),  # 4. Joueur haut-centre Équipe 2
+        (60.0, 70.0),  # 5. Joueur bas-centre Équipe 2
+    ],
+}
+
+for d in [FUT_CARDS_DIR, CARTE_FUT_DIR, CARTE_FUT_PREV_DIR, PHOTO_JOUEUR_DIR, FONTS_DIR, TERRAINS_DIR]:
+    os.makedirs(d, exist_ok=True)
 
 if os.path.exists(DEFAULT_FONT_PATH):
     dest_default = os.path.join(FONTS_DIR, DEFAULT_FONT_PATH)
@@ -56,54 +75,6 @@ if os.path.exists(DEFAULT_FONT_PATH):
         shutil.copyfile(DEFAULT_FONT_PATH, dest_default)
 
 init_database()
-
-FIELD_THEMES = {
-    "🌿 Pelouse Tondue (Pro)": {
-        "bg": "#1b5e38",
-        "stripe_light": "#227344",
-        "stripe_dark": "#185432",
-        "line_color": "#ffffff",
-        "line_alpha": 0.92,
-        "glow": False,
-        "vignette": True,
-    },
-    "🏟️ Stade de Nuit (Projecteurs)": {
-        "bg": "#0f3825",
-        "stripe_light": "#154931",
-        "stripe_dark": "#0c2e1e",
-        "line_color": "#f4fbf7",
-        "line_alpha": 0.95,
-        "glow": True,
-        "vignette": True,
-    },
-    "🏙️ Futsal / Bitume Urbain": {
-        "bg": "#1e242b",
-        "stripe_light": "#252d36",
-        "stripe_dark": "#1a2026",
-        "line_color": "#38bdf8",
-        "line_alpha": 0.9,
-        "glow": True,
-        "vignette": False,
-    },
-    "🔥 Rouge & Carbone (FFL Dark)": {
-        "bg": "#1a1417",
-        "stripe_light": "#24191e",
-        "stripe_dark": "#140f12",
-        "line_color": "#f8fafc",
-        "line_alpha": 0.9,
-        "glow": False,
-        "vignette": True,
-    },
-    "🌅 Coucher de Soleil / Synthé": {
-        "bg": "#163a4a",
-        "stripe_light": "#1c495d",
-        "stripe_dark": "#112e3b",
-        "line_color": "#fde68a",
-        "line_alpha": 0.9,
-        "glow": False,
-        "vignette": True,
-    },
-}
 
 
 def clamp_attr(val: int) -> int:
@@ -156,6 +127,99 @@ def safe_display_photo(image_path: str, caption: str = None, width: int = 100) -
     except Exception as e:
         st.error(f"⚠️ Image corrompue ou illisible (`{os.path.basename(image_path)}`) : {e}")
         return False
+
+
+# --- GESTION DES TERRAINS IMAGES ---
+def get_available_fields_list() -> list:
+    fields = []
+    if os.path.exists(TERRAINS_DIR):
+        for f in sorted(os.listdir(TERRAINS_DIR)):
+            if f.lower().endswith((".png", ".jpg", ".jpeg", ".webp")):
+                fields.append(os.path.join(TERRAINS_DIR, f))
+    for root_candidate in ["terrain.png", "terrain.jpg", "field.png", "field.jpg"]:
+        if os.path.exists(root_candidate) and root_candidate not in fields:
+            fields.append(root_candidate)
+    return fields
+
+
+def get_field_layout(field_path: str) -> dict:
+    """
+    Retourne pour un terrain donné :
+    - card_size_pct : float
+    - positions : {"t1": [(x, y), ...5], "t2": [(x, y), ...5]}
+    - scales : {"t1": [1.0, ...5], "t2": [1.0, ...5]}
+    """
+    default_layout = {
+        "card_size_pct": DEFAULT_FIELD_CARD_SIZE,
+        "positions": {
+            "t1": [list(pt) for pt in DEFAULT_FIELD_POSITIONS["t1"]],
+            "t2": [list(pt) for pt in DEFAULT_FIELD_POSITIONS["t2"]],
+        },
+        "scales": {
+            "t1": [1.0] * 5,
+            "t2": [1.0] * 5,
+        },
+    }
+
+    if not field_path:
+        return default_layout
+
+    fname = os.path.basename(field_path)
+    df_fp = st.session_state.get("field_positions_df")
+    if df_fp is None or df_fp.empty or "field_name" not in df_fp.columns:
+        return default_layout
+
+    match = df_fp[df_fp["field_name"] == fname]
+    if match.empty:
+        return default_layout
+
+    row = match.iloc[0]
+    size_pct = float(row.get("card_size_pct", DEFAULT_FIELD_CARD_SIZE) or DEFAULT_FIELD_CARD_SIZE)
+    raw_json = row.get("pos_json", "")
+    pos_out = {
+        "t1": [list(pt) for pt in DEFAULT_FIELD_POSITIONS["t1"]],
+        "t2": [list(pt) for pt in DEFAULT_FIELD_POSITIONS["t2"]],
+    }
+    scales_out = {"t1": [1.0] * 5, "t2": [1.0] * 5}
+
+    if raw_json:
+        try:
+            parsed = json.loads(raw_json)
+            for team_key in ["t1", "t2"]:
+                if team_key in parsed and isinstance(parsed[team_key], list):
+                    for idx in range(min(5, len(parsed[team_key]))):
+                        item = parsed[team_key][idx]
+                        if isinstance(item, dict):
+                            x_val = float(item.get("x", pos_out[team_key][idx][0]))
+                            y_val = float(item.get("y", pos_out[team_key][idx][1]))
+                            s_val = float(item.get("scale", 1.0))
+                            pos_out[team_key][idx] = [x_val, y_val]
+                            scales_out[team_key][idx] = s_val
+                        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                            pos_out[team_key][idx] = [float(item[0]), float(item[1])]
+        except Exception:
+            pass
+
+    return {
+        "card_size_pct": size_pct,
+        "positions": pos_out,
+        "scales": scales_out,
+    }
+
+
+def make_fallback_field_image(width: int = 1200, height: int = 780) -> Image.Image:
+    img = Image.new("RGBA", (width, height), (24, 92, 52, 255))
+    draw = ImageDraw.Draw(img)
+    stripe_w = width // 10
+    for i in range(10):
+        col = (31, 114, 65, 255) if i % 2 == 0 else (21, 82, 46, 255)
+        draw.rectangle([i * stripe_w, 0, (i + 1) * stripe_w, height], fill=col)
+    m = 36
+    draw.rectangle([m, m, width - m, height - m], outline=(255, 255, 255, 230), width=4)
+    draw.line([(width // 2, m), (width // 2, height - m)], fill=(255, 255, 255, 230), width=4)
+    cx, cy, r = width // 2, height // 2, int(min(width, height) * 0.14)
+    draw.ellipse([cx - r, cy - r, cx + r, cy + r], outline=(255, 255, 255, 230), width=4)
+    return img
 
 
 # --- GESTION DES MINIATURES DE PRÉVISUALISATION (100px) ---
@@ -365,9 +429,6 @@ if 'match_jokers_list' not in st.session_state:
 if 'match_modifiers' not in st.session_state:
     st.session_state.match_modifiers = {}
 
-if 'field_theme' not in st.session_state:
-    st.session_state['field_theme'] = "🌿 Pelouse Tondue (Pro)"
-
 if 'teams_popup_source' not in st.session_state:
     st.session_state['teams_popup_source'] = "match"
 
@@ -394,6 +455,13 @@ if 'generations_config_df' not in st.session_state:
 
 if 'injuries_states_df' not in st.session_state:
     st.session_state.injuries_states_df = load_injuries_states_df()
+
+if 'field_positions_df' not in st.session_state:
+    st.session_state.field_positions_df = load_field_positions_df()
+
+available_fields_init = get_available_fields_list()
+if 'field_image_path' not in st.session_state or not st.session_state['field_image_path']:
+    st.session_state['field_image_path'] = available_fields_init[0] if available_fields_init else None
 
 NUMERIC_OPTIONS = list(range(1, 11))
 
@@ -431,6 +499,12 @@ st.markdown(
         height: auto !important;
         margin: 0 auto !important;
         display: block !important;
+    }
+
+    .field-preview-box div[data-testid="stImage"] img {
+        max-width: 100% !important;
+        width: 100% !important;
+        border-radius: 12px;
     }
 
     @media (max-width: 768px) {
@@ -532,10 +606,10 @@ if st.session_state.get('show_landing', True):
     st.stop()
 
 # ==========================================
-# ⚽ RENDU DU TERRAIN & INCRUSTATION CARTE
+# ⚽ RENDU DU TERRAIN IMAGE & INCRUSTATION CARTE
 # ==========================================
 def create_player_card(card_path, player_name, is_custom_fut=False, override_font_path=None, override_photo_params=None):
-    if not os.path.exists(card_path):
+    if not card_path or not os.path.exists(card_path):
         return None
 
     card_img = Image.open(card_path).convert("RGBA")
@@ -641,68 +715,34 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
     return card_img
 
 
-def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None, override_font_path=None):
-    theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
-    theme = FIELD_THEMES.get(theme_key, FIELD_THEMES["🌿 Pelouse Tondue (Pro)"])
+def draw_combined_field(
+    t1,
+    t2,
+    override_cards=None,
+    field_image_path=None,
+    override_font_path=None,
+    override_layout=None,
+    show_slot_markers=False,
+) -> Image.Image:
+    chosen_field = field_image_path or st.session_state.get("field_image_path")
+    if chosen_field and os.path.exists(chosen_field):
+        try:
+            with Image.open(chosen_field) as f_test:
+                f_test.verify()
+            with Image.open(chosen_field).convert("RGBA") as f_raw:
+                f_raw.load()
+                field_img = f_raw.copy()
+        except Exception:
+            field_img = make_fallback_field_image()
+    else:
+        field_img = make_fallback_field_image()
 
-    bg_color = theme["bg"]
-    line_color = theme["line_color"]
-    line_alpha = theme["line_alpha"]
+    fw, fh = field_img.size
 
-    fig, ax = plt.subplots(figsize=(10, 6.5))
-    fig.patch.set_facecolor(bg_color)
-    ax.set_facecolor(bg_color)
-
-    nb_stripes = 10
-    stripe_w = 100.0 / nb_stripes
-    for s_idx in range(nb_stripes):
-        s_col = theme["stripe_light"] if s_idx % 2 == 0 else theme["stripe_dark"]
-        ax.add_patch(
-            patches.Rectangle(
-                (s_idx * stripe_w, 0),
-                stripe_w,
-                60,
-                facecolor=s_col,
-                edgecolor="none",
-                alpha=0.85,
-                zorder=0,
-            )
-        )
-
-    if theme.get("vignette"):
-        ax.add_patch(
-            patches.Rectangle(
-                (-6, -4),
-                112,
-                72,
-                facecolor="#000000",
-                edgecolor="none",
-                alpha=0.14,
-                zorder=1,
-            )
-        )
-
-    if theme.get("glow"):
-        for lw_mult, a_mult in [(4.2, 0.14), (2.2, 0.28)]:
-            ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color=line_color, linewidth=2.0 * lw_mult, alpha=a_mult, zorder=1.5)
-            ax.plot([50, 50], [0, 60], color=line_color, linewidth=2.0 * lw_mult, alpha=a_mult, zorder=1.5)
-            ax.add_patch(patches.Circle((50, 30), 9, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
-            ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
-            ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
-
-    ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color=line_color, linewidth=2.2, alpha=line_alpha, zorder=2)
-    ax.plot([50, 50], [0, 60], color=line_color, linewidth=2.2, alpha=line_alpha, zorder=2)
-    center_circle = patches.Circle((50, 30), 9, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2)
-    ax.add_patch(center_circle)
-    ax.scatter(50, 30, color=line_color, s=22, alpha=line_alpha, zorder=2)
-
-    ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2))
-    ax.scatter(9, 30, color=line_color, s=18, alpha=line_alpha, zorder=2)
-    ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2))
-    ax.scatter(91, 30, color=line_color, s=18, alpha=line_alpha, zorder=2)
-
-    card_width = 13.5
-    card_height = 18.0
+    layout = override_layout if override_layout is not None else get_field_layout(chosen_field)
+    base_card_size_pct = float(layout.get("card_size_pct", DEFAULT_FIELD_CARD_SIZE))
+    positions = layout.get("positions", DEFAULT_FIELD_POSITIONS)
+    scales = layout.get("scales", {"t1": [1.0] * 5, "t2": [1.0] * 5})
 
     default_t1_card = 'card_blue.png'
     default_t2_card = 'card_red.png'
@@ -717,72 +757,104 @@ def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None, over
         global_card_t2 = st.session_state.get('global_card_t2', default_t2_card)
         global_card_joker = st.session_state.get('global_card_joker', default_joker_card)
 
-    pos1 = [(7, 30), (23, 13), (23, 47), (40, 17), (40, 43)]
+    placements = []
+
     players1 = t1.copy()
     players1['Gk_Num'] = players1['Gardien'].apply(text_to_score)
     players1 = players1.sort_values(by="Gk_Num", ascending=False).reset_index(drop=True)
 
     for i, row in players1.iterrows():
-        if i >= len(pos1):
+        if i >= 5:
             break
-        x, y = pos1[i]
+        pt = positions.get("t1", DEFAULT_FIELD_POSITIONS["t1"])[i]
+        sc = scales.get("t1", [1.0] * 5)[i]
         p_name = str(row['Nom du Joueur'])
         is_joker = bool(row.get('is_joker', False))
-
         chosen_path = global_card_joker if is_joker else global_card_t1
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t1_card
+        placements.append({
+            "team": "t1",
+            "slot": i,
+            "x_pct": float(pt[0]),
+            "y_pct": float(pt[1]),
+            "scale": float(sc),
+            "name": p_name,
+            "card_path": chosen_path,
+        })
 
-        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
-        if card_img:
-            ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
-
-    pos2 = [(93, 30), (77, 13), (77, 47), (60, 17), (60, 43)]
     players2 = t2.copy()
     players2['Gk_Num'] = players2['Gardien'].apply(text_to_score)
     players2 = players2.sort_values(by="Gk_Num", ascending=False).reset_index(drop=True)
 
     for i, row in players2.iterrows():
-        if i >= len(pos2):
+        if i >= 5:
             break
-        x, y = pos2[i]
+        pt = positions.get("t2", DEFAULT_FIELD_POSITIONS["t2"])[i]
+        sc = scales.get("t2", [1.0] * 5)[i]
         p_name = str(row['Nom du Joueur'])
         is_joker = bool(row.get('is_joker', False))
-
         chosen_path = global_card_joker if is_joker else global_card_t2
         if not os.path.exists(chosen_path):
             chosen_path = default_joker_card if is_joker else default_t2_card
+        placements.append({
+            "team": "t2",
+            "slot": i,
+            "x_pct": float(pt[0]),
+            "y_pct": float(pt[1]),
+            "scale": float(sc),
+            "name": p_name,
+            "card_path": chosen_path,
+        })
 
-        card_img = create_player_card(chosen_path, p_name, override_font_path=override_font_path)
-        if card_img:
-            ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
+    # Tri par Y croissant : les cartes plus hautes (3D arrière-plan) sont dessinées avant celles de devant
+    placements.sort(key=lambda item: item["y_pct"])
 
-    ax.text(25, 64, "ÉQUIPE 1", color=line_color, fontsize=16, weight='bold', ha='center', va='center')
-    ax.text(75, 64, "ÉQUIPE 2", color=line_color, fontsize=16, weight='bold', ha='center', va='center')
+    for item in placements:
+        card_img = create_player_card(item["card_path"], item["name"], override_font_path=override_font_path)
+        if not card_img:
+            continue
+        cw, ch = card_img.size
+        target_w = max(24, int(fw * (base_card_size_pct / 100.0) * item["scale"]))
+        ratio = target_w / float(cw)
+        target_h = max(32, int(ch * ratio))
+        card_resized = card_img.resize((target_w, target_h), Image.Resampling.LANCZOS)
 
-    ax.set_xlim(-6, 106)
-    ax.set_ylim(-4, 68)
-    ax.axis('off')
-    plt.tight_layout()
-    return fig
+        cx = int(fw * (item["x_pct"] / 100.0))
+        cy = int(fh * (item["y_pct"] / 100.0))
+        px = cx - (target_w // 2)
+        py = cy - (target_h // 2)
+
+        field_img.paste(card_resized, (px, py), card_resized)
+
+        if show_slot_markers:
+            draw_m = ImageDraw.Draw(field_img)
+            tag = f"{item['team'].upper()}-{item['slot']+1}"
+            draw_m.rectangle([px, py - 18, px + 56, py], fill=(0, 0, 0, 210))
+            draw_m.text((px + 4, py - 15), tag, fill=(255, 230, 80, 255))
+
+    return field_img
 
 
 @st.dialog("Compositions du Match", width="large")
-def show_teams_popup(t1, t2, override_cards=None, field_theme_name=None, override_font_path=None):
-    chosen_theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
-    st.write(f"Match équilibré généré avec succès ! 📸 — *{chosen_theme_key}*")
-    fig_combined = draw_combined_field(
+def show_teams_popup(t1, t2, override_cards=None, field_image_path=None, override_font_path=None):
+    chosen_field = field_image_path or st.session_state.get("field_image_path")
+    field_label = os.path.basename(chosen_field) if chosen_field else "Terrain par défaut"
+    st.write(f"Match équilibré généré avec succès ! 📸 — **{field_label}**")
+
+    img_combined = draw_combined_field(
         t1,
         t2,
         override_cards=override_cards,
-        field_theme_name=chosen_theme_key,
+        field_image_path=chosen_field,
         override_font_path=override_font_path,
     )
-    st.pyplot(fig_combined, use_container_width=True)
+    st.markdown('<div class="field-preview-box">', unsafe_allow_html=True)
+    st.image(img_combined, use_container_width=True)
+    st.markdown('</div>', unsafe_allow_html=True)
 
     buf = io.BytesIO()
-    png_bg = FIELD_THEMES.get(chosen_theme_key, FIELD_THEMES["🌿 Pelouse Tondue (Pro)"])["bg"]
-    fig_combined.savefig(buf, format="png", bbox_inches='tight', dpi=250, facecolor=png_bg)
+    img_combined.save(buf, format="PNG")
     buf.seek(0)
 
     st.download_button(label="📸 Télécharger l'image (PNG)", data=buf, file_name="Compositions_FFL.png", mime="image/png", use_container_width=True)
@@ -872,18 +944,18 @@ if st.session_state.get("open_teams_popup", False):
     popup_source = st.session_state.get("teams_popup_source", "match")
     if popup_source == "history":
         override = st.session_state.get("active_hist_override_cards", None)
-        active_theme = st.session_state.get("active_hist_field_theme", st.session_state.get("field_theme", None))
+        active_field = st.session_state.get("active_hist_field_image", st.session_state.get("field_image_path", None))
         active_font = st.session_state.get("active_hist_font_path", st.session_state.get("active_font_path", None))
     else:
         override = st.session_state.get("active_override_cards", None)
-        active_theme = st.session_state.get("active_field_theme", st.session_state.get("field_theme", None))
+        active_field = st.session_state.get("active_field_image", st.session_state.get("field_image_path", None))
         active_font = st.session_state.get("active_font_path", None)
 
     show_teams_popup(
         st.session_state.last_team1,
         st.session_state.last_team2,
         override_cards=override,
-        field_theme_name=active_theme,
+        field_image_path=active_field,
         override_font_path=active_font,
     )
 
@@ -891,7 +963,7 @@ tab1, tab_hist, tab_font, tab_calib, tab_gallery, tab2 = st.tabs([
     "⚖️ Équilibrage du Jour",
     "📜 Historique",
     "🎨 Police & Cartes",
-    "📐 Calibrage Cartes",
+    "📐 Calibrage",
     "🖼️ Cartes Nues",
     "🏃 Gestion des Bases"
 ])
@@ -1288,27 +1360,29 @@ with tab1:
                         st.image(img_c, width=140)
 
     st.markdown("**🏟️ Terrain pour ce Match :**")
-    theme_names_list = list(FIELD_THEMES.keys())
-    global_theme_name = st.session_state.get("field_theme", theme_names_list[0])
-    use_global_theme = st.checkbox(
-        f"Utiliser le thème global ({global_theme_name})",
+    fields_list = get_available_fields_list()
+    global_field_path = st.session_state.get("field_image_path")
+    global_field_label = os.path.basename(global_field_path) if global_field_path else "Aucun"
+    use_global_field = st.checkbox(
+        f"Utiliser le terrain global ({global_field_label})",
         value=True,
-        key="main_use_global_theme_chk",
+        key="main_use_global_field_chk",
     )
 
-    if use_global_theme:
-        match_field_theme = global_theme_name
+    if use_global_field or not fields_list:
+        match_field_path = global_field_path
     else:
-        default_match_idx = (
-            theme_names_list.index(st.session_state.get("match_field_theme_sel", global_theme_name))
-            if st.session_state.get("match_field_theme_sel", global_theme_name) in theme_names_list
+        def_f_idx = (
+            fields_list.index(st.session_state.get("match_field_img_sel", global_field_path))
+            if st.session_state.get("match_field_img_sel", global_field_path) in fields_list
             else 0
         )
-        match_field_theme = st.selectbox(
-            "Thème de terrain pour ce match :",
-            options=theme_names_list,
-            index=default_match_idx,
-            key="match_field_theme_sel",
+        match_field_path = st.selectbox(
+            "Image de terrain pour ce match :",
+            options=fields_list,
+            index=def_f_idx,
+            format_func=os.path.basename,
+            key="match_field_img_sel",
         )
 
     st.write("---")
@@ -1327,7 +1401,7 @@ with tab1:
                 st.session_state.teams_popup_source = "match"
                 st.session_state.open_teams_popup = True
                 st.session_state.active_override_cards = main_override_cards if not main_use_default_cards else None
-                st.session_state.active_field_theme = match_field_theme
+                st.session_state.active_field_image = match_field_path
                 st.rerun()
 
 # ==========================================
@@ -1371,9 +1445,12 @@ with tab_hist:
             if default_font_file not in hist_available_fonts:
                 default_font_file = hist_available_fonts[0]
 
+            hist_fields = get_available_fields_list()
+            default_hist_field = st.session_state.get("field_image_path") or (hist_fields[0] if hist_fields else None)
+
             hist_override_cards = None
             hist_font_path = st.session_state.get("active_font_path", DEFAULT_FONT_PATH)
-            hist_field_theme = st.session_state.get("field_theme", list(FIELD_THEMES.keys())[0])
+            hist_field_image = default_hist_field
 
             if hist_use_custom:
                 h_col_f, h_col_t = st.columns(2)
@@ -1388,14 +1465,18 @@ with tab_hist:
                     hist_font_path = candidate_font if os.path.exists(candidate_font) else chosen_h_font
 
                 with h_col_t:
-                    h_theme_names = list(FIELD_THEMES.keys())
-                    def_t_idx = h_theme_names.index(hist_field_theme) if hist_field_theme in h_theme_names else 0
-                    hist_field_theme = st.selectbox(
-                        "Terrain :",
-                        options=h_theme_names,
-                        index=def_t_idx,
-                        key=f"hist_theme_sel_{selected_match_idx}",
-                    )
+                    if hist_fields:
+                        def_f_idx = hist_fields.index(default_hist_field) if default_hist_field in hist_fields else 0
+                        hist_field_image = st.selectbox(
+                            "Terrain (image) :",
+                            options=hist_fields,
+                            index=def_f_idx,
+                            format_func=os.path.basename,
+                            key=f"hist_field_sel_{selected_match_idx}",
+                        )
+                    else:
+                        st.info("Ajoute une image de terrain dans `terrains/`.")
+                        hist_field_image = None
 
                 h_card_mode = st.radio(
                     "Cartes du match :",
@@ -1471,11 +1552,11 @@ with tab_hist:
             if hist_use_custom:
                 st.session_state.active_hist_override_cards = hist_override_cards
                 st.session_state.active_hist_font_path = hist_font_path
-                st.session_state.active_hist_field_theme = hist_field_theme
+                st.session_state.active_hist_field_image = hist_field_image
             else:
                 st.session_state.active_hist_override_cards = None
                 st.session_state.active_hist_font_path = st.session_state.get("active_font_path", DEFAULT_FONT_PATH)
-                st.session_state.active_hist_field_theme = st.session_state.get("field_theme", list(FIELD_THEMES.keys())[0])
+                st.session_state.active_hist_field_image = st.session_state.get("field_image_path", None)
             st.session_state.open_teams_popup = True
             st.rerun()
 
@@ -1483,7 +1564,7 @@ with tab_hist:
 # 🎨 TAB POLICE & CARTES
 # ==========================================
 with tab_font:
-    st.header("🎨 Police, Cartes Globales & Terrain")
+    st.header("🎨 Police, Cartes Globales & Terrain Image")
     available_cards = get_available_cards_list()
     generations = {}
     for c_path in available_cards:
@@ -1536,26 +1617,49 @@ with tab_font:
                 st.rerun()
 
     st.write("---")
-    st.subheader("🏟️ Visuel du Terrain Global")
-    theme_names = list(FIELD_THEMES.keys())
-    current_theme = st.session_state.get("field_theme", theme_names[0])
-    chosen_theme = st.selectbox(
-        "Style de terrain :",
-        options=theme_names,
-        index=theme_names.index(current_theme) if current_theme in theme_names else 0,
-        key="field_theme_selector",
+    st.subheader("🏟️ Terrain Global (Image)")
+
+    uploaded_field_img = st.file_uploader(
+        "Ajouter une image de terrain dans `terrains/` (PNG / JPG) :",
+        type=["png", "jpg", "jpeg", "webp"],
+        key="upload_field_img_file",
     )
-    if chosen_theme != current_theme:
-        st.session_state["field_theme"] = chosen_theme
-        st.success(f"✅ Visuel du terrain mis à jour : **{chosen_theme}**")
+    if uploaded_field_img and st.button("📤 Enregistrer ce terrain", key="btn_save_field_img"):
+        f_target = os.path.join(TERRAINS_DIR, uploaded_field_img.name)
+        with open(f_target, "wb") as f:
+            f.write(uploaded_field_img.getvalue())
+        st.session_state["field_image_path"] = f_target
+        st.success(f"✅ Terrain **{uploaded_field_img.name}** enregistré !")
         st.rerun()
 
-    if not st.session_state.players_df.empty and len(st.session_state.players_df) >= 10:
-        sample_df = st.session_state.players_df.head(10).copy()
-        sample_df["is_joker"] = False
-        fig_theme_prev = draw_combined_field(sample_df.iloc[:5], sample_df.iloc[5:10], field_theme_name=chosen_theme)
-        st.pyplot(fig_theme_prev, use_container_width=True)
-        plt.close(fig_theme_prev)
+    fields_list = get_available_fields_list()
+    if fields_list:
+        cur_field = st.session_state.get("field_image_path")
+        def_idx = fields_list.index(cur_field) if cur_field in fields_list else 0
+        chosen_field_img = st.selectbox(
+            "Terrain actif :",
+            options=fields_list,
+            index=def_idx,
+            format_func=os.path.basename,
+            key="global_field_img_select",
+        )
+        if chosen_field_img != cur_field:
+            st.session_state["field_image_path"] = chosen_field_img
+            st.rerun()
+
+        if not st.session_state.players_df.empty and len(st.session_state.players_df) >= 10:
+            sample_df = st.session_state.players_df.head(10).copy()
+            sample_df["is_joker"] = False
+            fig_f_prev = draw_combined_field(
+                sample_df.iloc[:5],
+                sample_df.iloc[5:10],
+                field_image_path=chosen_field_img,
+            )
+            st.markdown('<div class="field-preview-box">', unsafe_allow_html=True)
+            st.image(fig_f_prev, use_container_width=True)
+            st.markdown('</div>', unsafe_allow_html=True)
+    else:
+        st.info("Aucune image trouvée dans `terrains/`. Ajoute tes images de terrain dedans ou via l'upload ci-dessus.")
 
     st.write("---")
     st.subheader("👁️ Prévisualisation complète & Test des Cartes")
@@ -1592,207 +1696,331 @@ with tab_font:
                 st.info("Introuvable")
 
 # ==========================================
-# 📐 TAB CALIBRAGE CARTES
+# 📐 TAB CALIBRAGE (CARTES + POSITION / 3D TERRAIN)
 # ==========================================
 with tab_calib:
-    st.header("📐 Calibrage par Génération (Défaut) & Exception par Carte")
-    st.caption("Priorité automatique : **Réglage individuel de la carte** > **Réglage de la génération entière** > **Défaut (82 / 50 / 35)**.")
+    sub_cal_cards, sub_cal_field = st.tabs([
+        "🃏 Calibrage Portraits Cartes",
+        "🏟️ Position Cartes & Effet 3D Terrain",
+    ])
 
-    calib_cards = get_available_cards_list()
-    generations_map = {}
-    for cp in calib_cards:
-        generations_map.setdefault(get_card_generation(cp), []).append(cp)
-    gen_list = sorted(generations_map.keys())
+    with sub_cal_cards:
+        st.header("📐 Calibrage par Génération (Défaut) & Exception par Carte")
+        st.caption("Priorité automatique : **Réglage individuel de la carte** > **Réglage de la génération entière** > **Défaut (82 / 50 / 35)**.")
 
-    reg_list_cal = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
-    jok_list_cal = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
-    all_names_cal = sorted(list(set(reg_list_cal + jok_list_cal)))
-    players_with_photo = [n for n in all_names_cal if get_player_photo_path(n)]
-    sample_options = players_with_photo if players_with_photo else (all_names_cal if all_names_cal else ["Antho"])
+        calib_cards = get_available_cards_list()
+        generations_map = {}
+        for cp in calib_cards:
+            generations_map.setdefault(get_card_generation(cp), []).append(cp)
+        gen_list = sorted(generations_map.keys())
 
-    mode_calib = st.radio(
-        "Niveau de calibrage :",
-        ["🧬 Par Génération entière (défaut)", "🃏 Carte individuelle (exception / correction)"],
-        horizontal=True,
-        key="calib_level_mode"
-    )
+        reg_list_cal = st.session_state.players_df["Nom du Joueur"].tolist() if not st.session_state.players_df.empty else []
+        jok_list_cal = [f"Joker {j}" for j in st.session_state.jokers_db["Nom Joker"].tolist()] if not st.session_state.jokers_db.empty and "Nom Joker" in st.session_state.jokers_db.columns else []
+        all_names_cal = sorted(list(set(reg_list_cal + jok_list_cal)))
+        players_with_photo = [n for n in all_names_cal if get_player_photo_path(n)]
+        sample_options = players_with_photo if players_with_photo else (all_names_cal if all_names_cal else ["Antho"])
 
-    if mode_calib.startswith("🧬"):
-        col_g_ctrl, col_g_prev = st.columns([1.2, 1])
-        with col_g_ctrl:
-            selected_gen_cal = st.selectbox("Génération à calibrer :", options=gen_list, key="calib_gen_select")
-            sample_card_for_gen = generations_map[selected_gen_cal][0]
-            selected_gen_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_gen_player")
+        mode_calib = st.radio(
+            "Niveau de calibrage :",
+            ["🧬 Par Génération entière (défaut)", "🃏 Carte individuelle (exception / correction)"],
+            horizontal=True,
+            key="calib_level_mode"
+        )
 
-            if st.session_state.get("calib_loaded_gen") != selected_gen_cal:
-                gen_df = st.session_state.generations_config_df
-                found_row = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()] if not gen_df.empty else pd.DataFrame()
-                if not found_row.empty:
-                    r0 = found_row.iloc[0]
-                    g_sz, g_x, g_y = float(r0["Taille (%)"]), float(r0["Pos_X (%)"]), float(r0["Pos_Y (%)"])
-                else:
-                    g_sz, g_x, g_y = DEFAULT_PHOTO_SIZE_PCT, DEFAULT_PHOTO_X_PCT, DEFAULT_PHOTO_Y_PCT
-                st.session_state["calib_loaded_gen"] = selected_gen_cal
-                st.session_state["gen_slider_size"] = int(round(g_sz))
-                st.session_state["gen_slider_x"] = int(round(g_x))
-                st.session_state["gen_slider_y"] = int(round(g_y))
+        if mode_calib.startswith("🧬"):
+            col_g_ctrl, col_g_prev = st.columns([1.2, 1])
+            with col_g_ctrl:
+                selected_gen_cal = st.selectbox("Génération à calibrer :", options=gen_list, key="calib_gen_select")
+                sample_card_for_gen = generations_map[selected_gen_cal][0]
+                selected_gen_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_gen_player")
 
-            g_cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="gen_slider_size")
-            g_cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="gen_slider_x")
-            g_cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="gen_slider_y")
-
-            if st.button("💾 Enregistrer calibrage de la génération", type="primary", use_container_width=True, key="btn_save_gen_calib"):
-                gen_df = st.session_state.generations_config_df.copy()
-                new_g = {"Génération": selected_gen_cal, "Taille (%)": g_cal_size, "Pos_X (%)": g_cal_x, "Pos_Y (%)": g_cal_y}
-                if not gen_df.empty and selected_gen_cal.lower() in gen_df["Génération"].str.lower().values:
-                    idx = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()].index[0]
-                    for k, v in new_g.items():
-                        gen_df.loc[idx, k] = v
-                else:
-                    gen_df = pd.concat([gen_df, pd.DataFrame([new_g])], ignore_index=True)
-
-                st.session_state.generations_config_df = gen_df
-                save_generations_config_df(gen_df)
-                st.session_state.gen_cfg_editor_version += 1
-                st.success(f"✅ Calibrage enregistré pour toute la génération **{selected_gen_cal}** !")
-                st.rerun()
-
-        with col_g_prev:
-            st.caption(f"**Aperçu génération `{selected_gen_cal}`** (`{os.path.basename(sample_card_for_gen)}`)")
-            img_g_prev = create_player_card(
-                sample_card_for_gen,
-                selected_gen_player,
-                is_custom_fut=False,
-                override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
-                override_photo_params=(g_cal_size, g_cal_x, g_cal_y),
-            )
-            if img_g_prev:
-                st.image(img_g_prev, width=220)
-
-    else:
-        col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
-        with col_cal_ctrl:
-            selected_calib_card = st.selectbox(
-                "Carte individuelle à ajuster :",
-                options=calib_cards,
-                format_func=lambda p: f"{os.path.basename(p)} [{get_card_generation(p)}]",
-                key="calib_card_select"
-            )
-            selected_calib_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_player_select")
-
-            card_basename = os.path.basename(selected_calib_card)
-            has_individual_override = (
-                not st.session_state.cards_config_df.empty
-                and "Carte" in st.session_state.cards_config_df.columns
-                and card_basename in st.session_state.cards_config_df["Carte"].values
-            )
-            if has_individual_override:
-                st.info(f"🎯 **{card_basename}** possède un réglage individuel actif.")
-            else:
-                st.caption(f"🧬 **{card_basename}** utilise actuellement le réglage de la génération `{get_card_generation(selected_calib_card)}`.")
-
-            if st.session_state.get("calib_loaded_card") != card_basename:
-                cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
-                st.session_state["calib_loaded_card"] = card_basename
-                st.session_state["calib_slider_size"] = int(round(cur_size))
-                st.session_state["calib_slider_x"] = int(round(cur_x))
-                st.session_state["calib_slider_y"] = int(round(cur_y))
-
-            cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="calib_slider_size")
-            cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
-            cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
-
-            c_btn1, c_btn2 = st.columns(2)
-            with c_btn1:
-                if st.button("💾 Enregistrer cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
-                    cfg_df = st.session_state.cards_config_df.copy()
-                    new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
-                    if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
-                        idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
-                        for k, v in new_entry.items():
-                            cfg_df.loc[idx, k] = v
+                if st.session_state.get("calib_loaded_gen") != selected_gen_cal:
+                    gen_df = st.session_state.generations_config_df
+                    found_row = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()] if not gen_df.empty else pd.DataFrame()
+                    if not found_row.empty:
+                        r0 = found_row.iloc[0]
+                        g_sz, g_x, g_y = float(r0["Taille (%)"]), float(r0["Pos_X (%)"]), float(r0["Pos_Y (%)"])
                     else:
-                        cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+                        g_sz, g_x, g_y = DEFAULT_PHOTO_SIZE_PCT, DEFAULT_PHOTO_X_PCT, DEFAULT_PHOTO_Y_PCT
+                    st.session_state["calib_loaded_gen"] = selected_gen_cal
+                    st.session_state["gen_slider_size"] = int(round(g_sz))
+                    st.session_state["gen_slider_x"] = int(round(g_x))
+                    st.session_state["gen_slider_y"] = int(round(g_y))
 
-                    st.session_state.cards_config_df = cfg_df
-                    save_cards_config_df(cfg_df)
-                    st.session_state.cards_cfg_editor_version += 1
-                    st.success(f"✅ Réglage individuel enregistré pour **{card_basename}** !")
+                g_cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="gen_slider_size")
+                g_cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="gen_slider_x")
+                g_cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="gen_slider_y")
+
+                if st.button("💾 Enregistrer calibrage de la génération", type="primary", use_container_width=True, key="btn_save_gen_calib"):
+                    gen_df = st.session_state.generations_config_df.copy()
+                    new_g = {"Génération": selected_gen_cal, "Taille (%)": g_cal_size, "Pos_X (%)": g_cal_x, "Pos_Y (%)": g_cal_y}
+                    if not gen_df.empty and selected_gen_cal.lower() in gen_df["Génération"].str.lower().values:
+                        idx = gen_df[gen_df["Génération"].str.lower() == selected_gen_cal.lower()].index[0]
+                        for k, v in new_g.items():
+                            gen_df.loc[idx, k] = v
+                    else:
+                        gen_df = pd.concat([gen_df, pd.DataFrame([new_g])], ignore_index=True)
+
+                    st.session_state.generations_config_df = gen_df
+                    save_generations_config_df(gen_df)
+                    st.session_state.gen_cfg_editor_version += 1
+                    st.success(f"✅ Calibrage enregistré pour toute la génération **{selected_gen_cal}** !")
                     st.rerun()
 
-            with c_btn2:
-                if st.button("↩️ Retour génération", use_container_width=True, disabled=not has_individual_override, key="btn_reset_single_calib"):
-                    cfg_df = st.session_state.cards_config_df.copy()
-                    cfg_df = cfg_df[cfg_df["Carte"] != card_basename].reset_index(drop=True)
-                    st.session_state.cards_config_df = cfg_df
-                    st.session_state.pop("calib_loaded_card", None)
-                    save_cards_config_df(cfg_df)
-                    st.session_state.cards_cfg_editor_version += 1
-                    st.success(f"✅ Exception supprimée pour **{card_basename}** (retour à la génération).")
-                    st.rerun()
+            with col_g_prev:
+                st.caption(f"**Aperçu génération `{selected_gen_cal}`** (`{os.path.basename(sample_card_for_gen)}`)")
+                img_g_prev = create_player_card(
+                    sample_card_for_gen,
+                    selected_gen_player,
+                    is_custom_fut=False,
+                    override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
+                    override_photo_params=(g_cal_size, g_cal_x, g_cal_y),
+                )
+                if img_g_prev:
+                    st.image(img_g_prev, width=220)
 
-        with col_cal_prev:
-            st.caption(f"**Aperçu temps réel ({card_basename})**")
-            calib_preview_img = create_player_card(
-                selected_calib_card,
-                selected_calib_player,
-                is_custom_fut=False,
-                override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
-                override_photo_params=(cal_size, cal_x, cal_y)
-            )
-            if calib_preview_img:
-                st.image(calib_preview_img, width=220)
-
-    st.write("---")
-    if st.button("📥 Forcer la réimportation de `database_cartes_config.xlsx`", key="btn_reimport_cards_xlsx"):
-        res_imp = import_generations_config_excel(force_overwrite=True)
-        st.session_state["last_reimport_info"] = res_imp
-        st.session_state.generations_config_df = load_generations_config_df()
-        st.session_state.pop("calib_loaded_gen", None)
-        st.session_state.gen_cfg_editor_version += 1
-        st.rerun()
-
-    if "last_reimport_info" in st.session_state:
-        info = st.session_state["last_reimport_info"]
-        if info.get("error"):
-            st.error(f"⚠️ Réimportation : {info['error']} (Colonnes vues : `{info.get('columns')}`)")
-        elif info.get("imported", 0) > 0:
-            st.success(f"✅ {info['imported']} génération(s) importée(s) depuis `database_cartes_config.xlsx` !")
         else:
-            st.warning(
-                f"⚠️ 0 ligne importée (Fichier présent : `{info.get('exists')}`, "
-                f"Colonnes détectées : `{info.get('columns')}`)."
+            col_cal_ctrl, col_cal_prev = st.columns([1.2, 1])
+            with col_cal_ctrl:
+                selected_calib_card = st.selectbox(
+                    "Carte individuelle à ajuster :",
+                    options=calib_cards,
+                    format_func=lambda p: f"{os.path.basename(p)} [{get_card_generation(p)}]",
+                    key="calib_card_select"
+                )
+                selected_calib_player = st.selectbox("Portrait témoin :", options=sample_options, key="calib_player_select")
+
+                card_basename = os.path.basename(selected_calib_card)
+                has_individual_override = (
+                    not st.session_state.cards_config_df.empty
+                    and "Carte" in st.session_state.cards_config_df.columns
+                    and card_basename in st.session_state.cards_config_df["Carte"].values
+                )
+                if has_individual_override:
+                    st.info(f"🎯 **{card_basename}** possède un réglage individuel actif.")
+                else:
+                    st.caption(f"🧬 **{card_basename}** utilise actuellement le réglage de la génération `{get_card_generation(selected_calib_card)}`.")
+
+                if st.session_state.get("calib_loaded_card") != card_basename:
+                    cur_size, cur_x, cur_y = get_card_photo_params(selected_calib_card)
+                    st.session_state["calib_loaded_card"] = card_basename
+                    st.session_state["calib_slider_size"] = int(round(cur_size))
+                    st.session_state["calib_slider_x"] = int(round(cur_x))
+                    st.session_state["calib_slider_y"] = int(round(cur_y))
+
+                cal_size = st.slider("Taille portrait (% largeur carte) :", min_value=30, max_value=140, key="calib_slider_size")
+                cal_x = st.slider("Position X (% — 50 = centré) :", min_value=10, max_value=90, key="calib_slider_x")
+                cal_y = st.slider("Position Y (% — haut vers bas) :", min_value=10, max_value=75, key="calib_slider_y")
+
+                c_btn1, c_btn2 = st.columns(2)
+                with c_btn1:
+                    if st.button("💾 Enregistrer cette carte", type="primary", use_container_width=True, key="btn_save_single_calib"):
+                        cfg_df = st.session_state.cards_config_df.copy()
+                        new_entry = {"Carte": card_basename, "Taille (%)": cal_size, "Pos_X (%)": cal_x, "Pos_Y (%)": cal_y}
+                        if not cfg_df.empty and card_basename in cfg_df["Carte"].values:
+                            idx = cfg_df[cfg_df["Carte"] == card_basename].index[0]
+                            for k, v in new_entry.items():
+                                cfg_df.loc[idx, k] = v
+                        else:
+                            cfg_df = pd.concat([cfg_df, pd.DataFrame([new_entry])], ignore_index=True)
+
+                        st.session_state.cards_config_df = cfg_df
+                        save_cards_config_df(cfg_df)
+                        st.session_state.cards_cfg_editor_version += 1
+                        st.success(f"✅ Réglage individuel enregistré pour **{card_basename}** !")
+                        st.rerun()
+
+                with c_btn2:
+                    if st.button("↩️ Retour génération", use_container_width=True, disabled=not has_individual_override, key="btn_reset_single_calib"):
+                        cfg_df = st.session_state.cards_config_df.copy()
+                        cfg_df = cfg_df[cfg_df["Carte"] != card_basename].reset_index(drop=True)
+                        st.session_state.cards_config_df = cfg_df
+                        st.session_state.pop("calib_loaded_card", None)
+                        save_cards_config_df(cfg_df)
+                        st.session_state.cards_cfg_editor_version += 1
+                        st.success(f"✅ Exception supprimée pour **{card_basename}** (retour à la génération).")
+                        st.rerun()
+
+            with col_cal_prev:
+                st.caption(f"**Aperçu temps réel ({card_basename})**")
+                calib_preview_img = create_player_card(
+                    selected_calib_card,
+                    selected_calib_player,
+                    is_custom_fut=False,
+                    override_font_path=st.session_state.get('active_font_path', DEFAULT_FONT_PATH),
+                    override_photo_params=(cal_size, cal_x, cal_y)
+                )
+                if calib_preview_img:
+                    st.image(calib_preview_img, width=220)
+
+        st.write("---")
+        if st.button("📥 Forcer la réimportation de `database_cartes_config.xlsx`", key="btn_reimport_cards_xlsx"):
+            res_imp = import_generations_config_excel(force_overwrite=True)
+            st.session_state["last_reimport_info"] = res_imp
+            st.session_state.generations_config_df = load_generations_config_df()
+            st.session_state.pop("calib_loaded_gen", None)
+            st.session_state.gen_cfg_editor_version += 1
+            st.rerun()
+
+        if "last_reimport_info" in st.session_state:
+            info = st.session_state["last_reimport_info"]
+            if info.get("error"):
+                st.error(f"⚠️ Réimportation : {info['error']} (Colonnes vues : `{info.get('columns')}`)")
+            elif info.get("imported", 0) > 0:
+                st.success(f"✅ {info['imported']} génération(s) importée(s) depuis `database_cartes_config.xlsx` !")
+            else:
+                st.warning(
+                    f"⚠️ 0 ligne importée (Fichier présent : `{info.get('exists')}`, "
+                    f"Colonnes détectées : `{info.get('columns')}`)."
+                )
+
+        st.subheader("🧬 Table SQLite — Réglages par Génération (Défaut)")
+        edited_gen_df = st.data_editor(
+            st.session_state.generations_config_df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"editor_gen_cfg_{st.session_state.gen_cfg_editor_version}"
+        )
+        if st.button("💾 Enregistrer les générations", key="btn_save_gen_table"):
+            st.session_state.generations_config_df = edited_gen_df
+            st.session_state.pop("calib_loaded_gen", None)
+            save_generations_config_df(edited_gen_df)
+            st.success("✅ Table `generation_config` sauvegardée !")
+            st.rerun()
+
+        st.subheader("🃏 Table SQLite — Exceptions Individuelles par Carte")
+        edited_cfg_df = st.data_editor(
+            st.session_state.cards_config_df,
+            num_rows="dynamic",
+            hide_index=True,
+            use_container_width=True,
+            key=f"editor_cards_cfg_{st.session_state.cards_cfg_editor_version}"
+        )
+        if st.button("💾 Enregistrer les exceptions cartes", key="btn_save_cfg_table"):
+            st.session_state.cards_config_df = edited_cfg_df
+            st.session_state.pop("calib_loaded_card", None)
+            save_cards_config_df(edited_cfg_df)
+            st.success("✅ Table `cartes_config` sauvegardée !")
+            st.rerun()
+
+    with sub_cal_field:
+        st.header("🏟️ Position des Cartes & Effet 3D par Terrain")
+        st.caption("Chaque image de terrain a son propre placement et sa propre échelle de cartes. Idéal pour donner un effet 3D / perspective sur un terrain précis sans modifier les autres.")
+
+        cal_fields = get_available_fields_list()
+        if not cal_fields:
+            st.warning("Aucun terrain image disponible dans `terrains/`. Ajoute une image pour calibrer ses positions.")
+        else:
+            sel_cal_field = st.selectbox(
+                "Terrain image à calibrer :",
+                options=cal_fields,
+                format_func=os.path.basename,
+                key="cal_field_img_select",
             )
+            cal_field_basename = os.path.basename(sel_cal_field)
 
-    st.subheader("🧬 Table SQLite — Réglages par Génération (Défaut)")
-    edited_gen_df = st.data_editor(
-        st.session_state.generations_config_df,
-        num_rows="dynamic",
-        hide_index=True,
-        use_container_width=True,
-        key=f"editor_gen_cfg_{st.session_state.gen_cfg_editor_version}"
-    )
-    if st.button("💾 Enregistrer les générations", key="btn_save_gen_table"):
-        st.session_state.generations_config_df = edited_gen_df
-        st.session_state.pop("calib_loaded_gen", None)
-        save_generations_config_df(edited_gen_df)
-        st.success("✅ Table `generation_config` sauvegardée !")
-        st.rerun()
+            if st.session_state.get("cal_loaded_field_name") != cal_field_basename:
+                fl = get_field_layout(sel_cal_field)
+                st.session_state["cal_loaded_field_name"] = cal_field_basename
+                st.session_state["fc_base_size"] = float(fl["card_size_pct"])
+                for tk in ["t1", "t2"]:
+                    for idx_p in range(5):
+                        st.session_state[f"fc_{tk}_{idx_p}_x"] = float(fl["positions"][tk][idx_p][0])
+                        st.session_state[f"fc_{tk}_{idx_p}_y"] = float(fl["positions"][tk][idx_p][1])
+                        st.session_state[f"fc_{tk}_{idx_p}_s"] = float(fl["scales"][tk][idx_p])
 
-    st.subheader("🃏 Table SQLite — Exceptions Individuelles par Carte")
-    edited_cfg_df = st.data_editor(
-        st.session_state.cards_config_df,
-        num_rows="dynamic",
-        hide_index=True,
-        use_container_width=True,
-        key=f"editor_cards_cfg_{st.session_state.cards_cfg_editor_version}"
-    )
-    if st.button("💾 Enregistrer les exceptions cartes", key="btn_save_cfg_table"):
-        st.session_state.cards_config_df = edited_cfg_df
-        st.session_state.pop("calib_loaded_card", None)
-        save_cards_config_df(edited_cfg_df)
-        st.success("✅ Table `cartes_config` sauvegardée !")
-        st.rerun()
+            col_fc_ctrl, col_fc_prev = st.columns([1.15, 1.35])
+
+            with col_fc_ctrl:
+                base_sz_val = st.slider(
+                    "Taille de base des cartes (% largeur terrain) :",
+                    min_value=5.0,
+                    max_value=28.0,
+                    step=0.5,
+                    key="fc_base_size",
+                )
+                show_markers = st.checkbox("Afficher les repères de postes (T1-1..5 / T2-1..5)", value=True, key="fc_show_markers")
+
+                with st.expander("✨ Assistant Effet 3D / Perspective rapide", expanded=False):
+                    st.caption("Ajuste automatiquement la taille des cartes selon leur profondeur Y (plus haut = plus petit, plus bas = plus grand).")
+                    persp_strength = st.slider("Intensité perspective 3D :", min_value=0.0, max_value=0.6, value=0.25, step=0.05, key="fc_3d_strength")
+                    if st.button("🎯 Appliquer l'échelle 3D selon la position Y", key="btn_apply_3d_depth", use_container_width=True):
+                        for tk in ["t1", "t2"]:
+                            for idx_p in range(5):
+                                y_cur = float(st.session_state[f"fc_{tk}_{idx_p}_y"])
+                                # y=20 -> plus petit ; y=80 -> plus grand
+                                factor = 1.0 + ((y_cur - 50.0) / 50.0) * persp_strength
+                                st.session_state[f"fc_{tk}_{idx_p}_s"] = round(max(0.4, min(1.8, factor)), 2)
+                        st.rerun()
+
+                team_tab_choice = st.radio("Postes à régler :", ["🔵 Équipe 1 (5 cartes)", "🔴 Équipe 2 (5 cartes)"], horizontal=True, key="fc_team_radio")
+                active_tk = "t1" if team_tab_choice.startswith("🔵") else "t2"
+                slot_idx = st.selectbox(
+                    "Poste (trié du plus haut gardien/arrière vers le bas) :",
+                    options=[0, 1, 2, 3, 4],
+                    format_func=lambda i: f"Poste {i+1}",
+                    key="fc_slot_select",
+                )
+
+                st.slider("Position X (% gauche → droite) :", min_value=2.0, max_value=98.0, step=0.5, key=f"fc_{active_tk}_{slot_idx}_x")
+                st.slider("Position Y (% haut → bas) :", min_value=5.0, max_value=95.0, step=0.5, key=f"fc_{active_tk}_{slot_idx}_y")
+                st.slider("Échelle 3D du poste (1.00 = normal) :", min_value=0.4, max_value=1.8, step=0.02, key=f"fc_{active_tk}_{slot_idx}_s")
+
+                built_pos = {"t1": [], "t2": []}
+                built_scales = {"t1": [], "t2": []}
+                for tk in ["t1", "t2"]:
+                    for i in range(5):
+                        built_pos[tk].append([
+                            float(st.session_state[f"fc_{tk}_{i}_x"]),
+                            float(st.session_state[f"fc_{tk}_{i}_y"]),
+                        ])
+                        built_scales[tk].append(float(st.session_state[f"fc_{tk}_{i}_s"]))
+
+                live_layout = {
+                    "card_size_pct": float(base_sz_val),
+                    "positions": built_pos,
+                    "scales": built_scales,
+                }
+
+                b_save, b_reset = st.columns(2)
+                with b_save:
+                    if st.button("💾 Enregistrer ce terrain", type="primary", use_container_width=True, key="btn_save_field_layout"):
+                        payload_json = {
+                            tk: [
+                                {"x": built_pos[tk][i][0], "y": built_pos[tk][i][1], "scale": built_scales[tk][i]}
+                                for i in range(5)
+                            ]
+                            for tk in ["t1", "t2"]
+                        }
+                        save_field_position(cal_field_basename, float(base_sz_val), payload_json)
+                        st.session_state.field_positions_df = load_field_positions_df()
+                        st.success(f"✅ Positions & échelles enregistrées pour **{cal_field_basename}** !")
+                        st.rerun()
+
+                with b_reset:
+                    if st.button("↩️ Réinitialiser terrain", use_container_width=True, key="btn_reset_field_layout"):
+                        delete_field_position(cal_field_basename)
+                        st.session_state.field_positions_df = load_field_positions_df()
+                        st.session_state.pop("cal_loaded_field_name", None)
+                        st.success(f"✅ Terrain **{cal_field_basename}** réinitialisé par défaut.")
+                        st.rerun()
+
+            with col_fc_prev:
+                st.caption(f"**Aperçu temps réel — `{cal_field_basename}`**")
+                if not st.session_state.players_df.empty and len(st.session_state.players_df) >= 10:
+                    prev_df = st.session_state.players_df.head(10).copy()
+                    prev_df["is_joker"] = False
+                    prev_field_img = draw_combined_field(
+                        prev_df.iloc[:5],
+                        prev_df.iloc[5:10],
+                        field_image_path=sel_cal_field,
+                        override_layout=live_layout,
+                        show_slot_markers=show_markers,
+                    )
+                    st.markdown('<div class="field-preview-box">', unsafe_allow_html=True)
+                    st.image(prev_field_img, use_container_width=True)
+                    st.markdown('</div>', unsafe_allow_html=True)
 
 # ==========================================
 # 🖼️ TAB GALERIE CARTES NUES
