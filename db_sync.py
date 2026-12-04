@@ -181,48 +181,42 @@ def _import_players_excel_if_empty(conn: sqlite3.Connection):
         pass
 
 
-def _import_jokers_excel_if_empty(conn: sqlite3.Connection):
-    c = conn.cursor()
-    c.execute("SELECT COUNT(*) FROM jokers")
-    if c.fetchone()[0] > 0 or not os.path.exists(JOKERS_EXCEL_PATH):
-        return
-    try:
-        df = pd.read_excel(JOKERS_EXCEL_PATH)
-        if df.empty:
-            return
-        rows = []
-        for _, r in df.iterrows():
-            nom = str(r.get("Nom Joker", "")).strip()
-            if not nom:
-                continue
-            att = text_to_score(r.get("Attaque", r.get("Note Globale", 5)))
-            dfn = text_to_score(r.get("Défense", r.get("Note Globale", 5)))
-            gk = text_to_score(r.get("Gardien", 1))
-            col = text_to_score(r.get("Collectif", r.get("Note Globale", 5)))
-            glob = text_to_score(r.get("Note Globale", round((att + dfn + col) / 3)))
-            rows.append((
-                nom,
-                str(r.get("Joueur Rattaché", "Aucun") if pd.notna(r.get("Joueur Rattaché", "Aucun")) else "Aucun"),
-                glob,
-                att,
-                dfn,
-                gk,
-                col,
-                str(r.get("Photo", "") if pd.notna(r.get("Photo", "")) else ""),
-            ))
-        if rows:
-            c.executemany(
-                """
-                INSERT INTO jokers
-                ("Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo")
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                rows,
-            )
-            conn.commit()
-    except Exception:
-        pass
+JOKERS_REQUIRED_COLS = [
+    ("Nom Joker", "TEXT", "''"),
+    ("Joueur Rattaché", "TEXT", "'Aucun'"),
+    ("Note Globale", "INTEGER", "5"),
+    ("Attaque", "INTEGER", "5"),
+    ("Défense", "INTEGER", "5"),
+    ("Gardien", "INTEGER", "1"),
+    ("Collectif", "INTEGER", "5"),
+    ("Photo", "TEXT", "''"),
+]
 
+
+def _ensure_jokers_schema(conn: sqlite3.Connection):
+    """Crée ou migre la table `jokers` pour garantir la présence de toutes les colonnes attendues."""
+    c = conn.cursor()
+    c.execute(
+        """
+        CREATE TABLE IF NOT EXISTS jokers (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            "Nom Joker" TEXT,
+            "Joueur Rattaché" TEXT DEFAULT 'Aucun',
+            "Note Globale" INTEGER DEFAULT 5,
+            "Attaque" INTEGER DEFAULT 5,
+            "Défense" INTEGER DEFAULT 5,
+            "Gardien" INTEGER DEFAULT 1,
+            "Collectif" INTEGER DEFAULT 5,
+            "Photo" TEXT DEFAULT ''
+        )
+        """
+    )
+    c.execute('PRAGMA table_info("jokers")')
+    existing_cols = {row[1] for row in c.fetchall()}
+    for col_name, col_type, default_sql in JOKERS_REQUIRED_COLS:
+        if col_name not in existing_cols:
+            c.execute(f'ALTER TABLE jokers ADD COLUMN "{col_name}" {col_type} DEFAULT {default_sql}')
+    conn.commit()
 
 def _import_history_excel_if_empty(conn: sqlite3.Connection):
     c = conn.cursor()
