@@ -61,18 +61,6 @@ DEFAULT_SLOTS = [
 
 DEFAULT_SERIES = ["card", "fc-26", "fc-27", "fut-20", "fut-21", "fut-22", "fut-23", "fut-24", "fut-25"]
 
-FALLBACK_CARD_THEMES = {
-    "card": {"border": "#c084fc", "bg": "rgba(38, 14, 68, 0.92)", "accent": "#e9d5ff", "tag_bg": "rgba(192,132,252,0.25)"},
-    "fc-26": {"border": "#34d399", "bg": "rgba(12, 68, 52, 0.92)", "accent": "#6ee7b7", "tag_bg": "rgba(52,211,153,0.25)"},
-    "fc-27": {"border": "#22d3ee", "bg": "rgba(10, 56, 84, 0.92)", "accent": "#67e8f9", "tag_bg": "rgba(34,211,238,0.25)"},
-    "fut-20": {"border": "#e2e8f0", "bg": "rgba(25, 35, 52, 0.94)", "accent": "#f8fafc", "tag_bg": "rgba(226,232,240,0.22)"},
-    "fut-21": {"border": "#f87171", "bg": "rgba(86, 20, 20, 0.92)", "accent": "#fca5a5", "tag_bg": "rgba(248,113,113,0.25)"},
-    "fut-22": {"border": "#60a5fa", "bg": "rgba(20, 42, 96, 0.92)", "accent": "#93c5fd", "tag_bg": "rgba(96,165,250,0.25)"},
-    "fut-23": {"border": "#fbbf24", "bg": "rgba(78, 38, 10, 0.92)", "accent": "#fcd34d", "tag_bg": "rgba(251,191,36,0.25)"},
-    "fut-24": {"border": "#f472b6", "bg": "rgba(85, 18, 48, 0.92)", "accent": "#f9a8d4", "tag_bg": "rgba(244,114,182,0.25)"},
-    "fut-25": {"border": "#a78bfa", "bg": "rgba(36, 18, 78, 0.92)", "accent": "#c4b5fd", "tag_bg": "rgba(167,139,250,0.25)"},
-}
-
 st.set_page_config(
     page_title="Soccer FFL Kompo",
     page_icon="⚽",
@@ -142,10 +130,6 @@ def _load_local_fonts_catalog(fonts_dir: str = FONTS_DIR) -> dict[str, dict]:
 
 @st.cache_data(show_spinner=False)
 def _scan_card_images() -> dict[str, str]:
-    """
-    Indexe les images disponibles dans carte_fut/, cards_fut/ et la racine (card_blue.png, etc.)
-    sous forme de data URL base64 pour un rendu fiable dans Streamlit / components.html.
-    """
     found: dict[str, str] = {}
     exts = {".png", ".jpg", ".jpeg", ".webp"}
     mime_map = {
@@ -208,10 +192,6 @@ def _resolve_card_bg_src(series_label: str, card_images_map: dict[str, str]) -> 
 
 
 def _get_card_photo_placement(series_label: str, cards_cfg_df: pd.DataFrame) -> dict:
-    """
-    Lit Taille (%), Pos_X (%) et Pos_Y (%) depuis database_cartes_config.xlsx
-    pour la série choisie.
-    """
     default_cfg = {
         "size_pct": float(DEFAULT_PHOTO_SIZE_PCT),
         "x_pct": float(DEFAULT_PHOTO_X_PCT),
@@ -300,7 +280,6 @@ def _find_photo_src(photo_val: str, player_name: str = "") -> str:
             if os.path.isfile(fpath):
                 return _file_to_data_url(fpath)
 
-        # Recherche insensible à la casse dans le dossier
         try:
             dir_files = {f.lower(): f for f in os.listdir(folder) if os.path.isfile(os.path.join(folder, f))}
             for cname in candidates_names:
@@ -352,8 +331,9 @@ def _apply_local_font_theme(
         "<style>"
         f"{faces_css}"
         f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, "
-        f".stTextInput, .stTextArea, .ffl-preview-card {{ font-family: '{active_family}', sans-serif !important; }}"
-        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 8px 6px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.42); font-size: {card_title_px}px; position: relative; overflow: hidden; }}"
+        f".stTextInput, .stTextArea, .ffl-raw-card {{ font-family: '{active_family}', sans-serif !important; }}"
+        f".ffl-raw-card {{ position: relative; width: 100%; aspect-ratio: 3 / 4; background: transparent !important; border: none !important; box-shadow: none !important; padding: 0 !important; color: #ffffff; }}"
+        f".ffl-raw-card-name {{ font-size: {card_title_px}px; }}"
         "</style>"
     )
     st.markdown(css_block, unsafe_allow_html=True)
@@ -483,17 +463,14 @@ def _balance_teams(pool: list[dict], tries: int = 500) -> tuple[list[dict], list
     return best_t1, best_t2
 
 
-def _build_single_card_html(
+def _build_raw_card_html(
     player_data: dict,
     series_label: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
-    card_radius_px: int = 10,
     font_px: int = 12,
     extra_style: str = "",
-    css_class: str = "ffl-preview-card",
 ) -> str:
-    theme = FALLBACK_CARD_THEMES.get(series_label, FALLBACK_CARD_THEMES["card"])
     card_bg_src = _resolve_card_bg_src(series_label, card_images_map)
     photo_src = _find_photo_src(player_data.get("Photo", ""), player_name=player_data.get("Nom", ""))
 
@@ -503,42 +480,52 @@ def _build_single_card_html(
 
     bg_img_html = (
         f"<img src='{card_bg_src}' alt='{series_label}' "
-        "style='position:absolute;inset:0;width:100%;height:100%;object-fit:fill;z-index:1;pointer-events:none;' />"
+        "style='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:1;pointer-events:none;' />"
         if card_bg_src
         else ""
     )
 
-    if photo_src:
-        photo_html = (
-            f"<img src='{photo_src}' alt='{player_data.get('Nom', '')}' "
-            f"style='position:absolute;left:{p_x}%;top:{p_y}%;width:{p_size}%;height:auto;"
-            "max-height:58%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;pointer-events:none;' />"
-        )
-    else:
-        photo_html = (
-            f"<div style='position:relative;z-index:2;font-size:18px;line-height:1.1;margin:4px 0;'>⚽</div>"
-        )
+    photo_html = (
+        f"<img src='{photo_src}' alt='{player_data.get('Nom', '')}' "
+        f"style='position:absolute;left:{p_x}%;top:{p_y}%;width:{p_size}%;height:auto;"
+        "max-height:60%;object-fit:contain;transform:translate(-50%,-50%);z-index:2;pointer-events:none;' />"
+        if photo_src
+        else ""
+    )
 
     note_val = player_data.get("Note", "")
-    gen_txt = f"GEN {note_val}" if note_val != "" else series_label
-    att_v = player_data.get("Attaque", "-")
-    def_v = player_data.get("Défense", "-")
-    col_v = player_data.get("Collectif", "-")
+    gen_html = (
+        f"<div style='position:absolute;left:22%;top:24%;transform:translate(-50%,-50%);z-index:3;"
+        f"font-weight:800;font-size:{max(10, font_px)}px;line-height:1;color:#ffffff;text-shadow:0 1px 3px rgba(0,0,0,0.9);pointer-events:none;'>{note_val}</div>"
+        if note_val != ""
+        else ""
+    )
+
+    att_v = player_data.get("Attaque", "")
+    def_v = player_data.get("Défense", "")
+    col_v = player_data.get("Collectif", "")
+    stats_line = ""
+    if att_v != "" and def_v != "" and col_v != "":
+        stats_line = (
+            f"<div style='font-size:{max(8, font_px - 3)}px;line-height:1.1;color:#ffffff;"
+            "text-shadow:0 1px 2px rgba(0,0,0,0.9);margin-top:2px;pointer-events:none;'>"
+            f"ATT {att_v} • DEF {def_v} • COL {col_v}</div>"
+        )
+
+    name_html = (
+        f"<div class='ffl-raw-card-name' style='position:absolute;left:50%;bottom:13%;transform:translateX(-50%);"
+        f"width:86%;text-align:center;z-index:3;font-weight:800;font-size:{font_px}px;line-height:1.1;"
+        f"color:#ffffff;text-shadow:0 1px 3px rgba(0,0,0,0.95);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none;'>"
+        f"{player_data.get('Nom', '')}{stats_line}</div>"
+    )
 
     return (
-        f"<div class='{css_class}' style='"
-        f"background:{theme['bg']};border:2px solid {theme['border']};"
-        f"border-radius:{card_radius_px}px;font-size:{font_px}px;{extra_style}'>"
+        f"<div class='ffl-raw-card' style='position:relative;width:100%;aspect-ratio:3/4;"
+        f"background:transparent;border:none;box-shadow:none;padding:0;color:#ffffff;{extra_style}'>"
         f"{bg_img_html}"
-        f"<div style='position:relative;z-index:3;width:100%;display:flex;justify-content:space-between;align-items:center;padding:0 4px;'>"
-        f"<span style='font-size:10px;font-weight:800;color:{theme['accent']};background:rgba(0,0,0,0.65);padding:1px 5px;border-radius:6px;'>{gen_txt}</span>"
-        f"<span style='font-size:9px;color:#fff;background:rgba(0,0,0,0.6);padding:1px 5px;border-radius:6px;'>{series_label}</span>"
-        f"</div>"
+        f"{gen_html}"
         f"{photo_html}"
-        f"<div style='position:relative;z-index:4;margin-top:auto;width:100%;background:linear-gradient(to top, rgba(0,0,0,0.88), rgba(0,0,0,0.35));padding:3px 2px;border-radius:6px;'>"
-        f"<div style='font-weight:800;font-size:12px;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'>{player_data.get('Nom', '')}</div>"
-        f"<div style='font-size:9px;color:{theme['accent']};line-height:1.1;margin-top:2px;'>ATT {att_v} • DEF {def_v} • COL {col_v}</div>"
-        f"</div>"
+        f"{name_html}"
         f"</div>"
     )
 
@@ -548,7 +535,6 @@ def _render_players_card_preview(
     series_label: str,
     card_images_map: dict[str, str],
     photo_cfg: dict,
-    card_radius_px: int = 10,
     font_px: int = 12,
     cols_per_row: int = 5,
 ):
@@ -558,15 +544,12 @@ def _render_players_card_preview(
 
     cols = st.columns(min(cols_per_row, len(players_list)))
     for idx, p in enumerate(players_list):
-        card_html = _build_single_card_html(
+        card_html = _build_raw_card_html(
             player_data=p,
             series_label=series_label,
             card_images_map=card_images_map,
             photo_cfg=photo_cfg,
-            card_radius_px=card_radius_px,
             font_px=font_px,
-            extra_style="min-height:175px;display:flex;flex-direction:column;justify-content:space-between;",
-            css_class="ffl-preview-card",
         )
         with cols[idx % len(cols)]:
             st.markdown(card_html, unsafe_allow_html=True)
@@ -615,7 +598,6 @@ def _render_field_composition(
     card_images_map: dict[str, str],
     photo_cfg: dict,
     card_title_px: int = 12,
-    card_radius_px: int = 10,
     active_slot: str | None = None,
     show_grid_for_slot: bool = False,
     height_px: int = 640,
@@ -652,29 +634,27 @@ def _render_field_composition(
         w_pct = float(card_size_pct) * scale
         is_active = active_slot is not None and slot_id == active_slot
         z_idx = 25 if is_active else 10
-        highlight_css = "outline:2px solid #00f0ff;box-shadow:0 0 18px rgba(0,240,255,0.85);" if is_active else "box-shadow:0 6px 14px rgba(0,0,0,0.55);"
+        active_outline = "outline:1px dashed #00f0ff;" if is_active else ""
 
-        card_inner = _build_single_card_html(
+        card_inner = _build_raw_card_html(
             player_data=p_data,
             series_label=series_label,
             card_images_map=card_images_map,
             photo_cfg=photo_cfg,
-            card_radius_px=card_radius_px,
             font_px=card_title_px,
-            extra_style="width:100%;height:100%;display:flex;flex-direction:column;justify-content:space-between;",
-            css_class="field-card-inner",
+            extra_style="width:100%;height:100%;",
         )
 
         overlay_parts.append(
-            f"<div class='slot-wrapper' style='left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;z-index:{z_idx};{highlight_css}'>"
+            f"<div class='slot-wrapper' style='left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;z-index:{z_idx};{active_outline}'>"
             f"{card_inner}"
             f"</div>"
         )
 
         if is_active and show_grid_for_slot:
             overlay_parts.append(
-                f"<div style='position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.7);z-index:15;pointer-events:none;'></div>"
-                f"<div style='position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.7);z-index:15;pointer-events:none;'></div>"
+                f"<div style='position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.65);z-index:15;pointer-events:none;'></div>"
+                f"<div style='position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.65);z-index:15;pointer-events:none;'></div>"
             )
 
     if img_src:
@@ -694,10 +674,8 @@ def _render_field_composition(
         "html, body { margin:0; padding:0; width:100%; height:100%; background:transparent; overflow:hidden; }"
         f"* {{ box-sizing:border-box; font-family:'{active_family}', sans-serif; }}"
         ".field-stage { position:relative; width:100%; max-width:1280px; height:100%; margin:0 auto; "
-        "border-radius:14px; overflow:hidden; background:radial-gradient(circle at center,rgba(255,255,255,0.06),rgba(0,0,0,0.38)); "
-        "border:1px solid rgba(255,255,255,0.18); }"
-        ".slot-wrapper { position:absolute; transform:translate(-50%,-50%); pointer-events:none; overflow:hidden; }"
-        ".field-card-inner { position:relative; width:100%; height:100%; color:#ffffff; padding:3px; overflow:hidden; }"
+        "border-radius:14px; overflow:hidden; background:transparent; }"
+        ".slot-wrapper { position:absolute; transform:translate(-50%,-50%); pointer-events:none; background:transparent; border:none; box-shadow:none; }"
         "</style></head><body>"
         f"<div class='field-stage'>{img_tag}{''.join(overlay_parts)}</div>"
         "</body></html>"
@@ -787,7 +765,7 @@ if "ui_font_file" not in st.session_state or (
 if "ui_card_font_px" not in st.session_state:
     st.session_state["ui_card_font_px"] = 12
 if "ui_card_radius_px" not in st.session_state:
-    st.session_state["ui_card_radius_px"] = 10
+    st.session_state["ui_card_radius_px"] = 0
 
 all_field_keys, catalog_map = _sync_local_fields_and_load_catalog()
 players_df = load_players_df()
@@ -998,7 +976,6 @@ with tab_match:
         series_label=cur_series_match,
         card_images_map=card_images_map,
         photo_cfg=match_photo_cfg,
-        card_radius_px=int(st.session_state["ui_card_radius_px"]),
         font_px=int(st.session_state["ui_card_font_px"]),
         cols_per_row=5,
     )
@@ -1046,7 +1023,6 @@ with tab_match:
             card_images_map=card_images_map,
             photo_cfg=match_photo_cfg,
             card_title_px=int(st.session_state["ui_card_font_px"]),
-            card_radius_px=int(st.session_state["ui_card_radius_px"]),
             height_px=640,
             series_label=cur_series_match,
         )
@@ -1292,7 +1268,6 @@ with tab_calib:
                 card_images_map=card_images_map,
                 photo_cfg=_get_card_photo_placement(calib_series, cards_cfg_df),
                 card_title_px=int(st.session_state["ui_card_font_px"]),
-                card_radius_px=int(st.session_state["ui_card_radius_px"]),
                 active_slot=active_slot,
                 show_grid_for_slot=True,
                 height_px=640,
@@ -1341,18 +1316,8 @@ with tab_calib:
                 key="sld_card_font_px",
             )
 
-        new_radius = st.slider(
-            "Arrondi des cartes (px) :",
-            min_value=0,
-            max_value=24,
-            value=int(st.session_state.get("ui_card_radius_px", 10)),
-            step=1,
-            key="sld_card_radius_px",
-        )
-
         if st.button("✨ Appliquer le style des cartes", type="primary", key="btn_apply_font_style"):
             st.session_state["ui_card_font_px"] = new_card_px
-            st.session_state["ui_card_radius_px"] = new_radius
             st.success("Style des cartes appliqué.")
             st.rerun()
 
@@ -1414,7 +1379,6 @@ with tab_history:
             series_label=h_series,
             card_images_map=card_images_map,
             photo_cfg=hist_photo_cfg,
-            card_radius_px=int(st.session_state["ui_card_radius_px"]),
             font_px=int(st.session_state["ui_card_font_px"]),
             cols_per_row=5,
         )
@@ -1484,7 +1448,6 @@ with tab_history:
                     card_images_map=card_images_map,
                     photo_cfg=_get_card_photo_placement(active_h_series, cards_cfg_df),
                     card_title_px=int(st.session_state["ui_card_font_px"]),
-                    card_radius_px=int(st.session_state["ui_card_radius_px"]),
                     height_px=640,
                     series_label=active_h_series,
                 )
