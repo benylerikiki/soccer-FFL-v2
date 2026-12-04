@@ -60,6 +60,22 @@ FONT_OPTIONS = {
     "Roboto Mono (Stats / Technique)": "'Roboto Mono', monospace",
 }
 
+CARD_STYLE_PRESETS = {
+    "Standard": {"border": "#38bdf8", "bg": "rgba(15, 23, 42, 0.85)", "accent": "#e2e8f0", "tag_bg": "rgba(255,255,255,0.14)"},
+    "fc-27": {"border": "#22d3ee", "bg": "linear-gradient(155deg, rgba(8,47,73,0.92), rgba(15,23,42,0.92))", "accent": "#67e8f9", "tag_bg": "rgba(34,211,238,0.2)"},
+    "fc-26": {"border": "#34d399", "bg": "linear-gradient(155deg, rgba(6,78,59,0.92), rgba(15,23,42,0.92))", "accent": "#6ee7b7", "tag_bg": "rgba(52,211,153,0.2)"},
+    "fut-25": {"border": "#a78bfa", "bg": "linear-gradient(155deg, rgba(46,16,101,0.92), rgba(15,23,42,0.92))", "accent": "#c4b5fd", "tag_bg": "rgba(167,139,250,0.22)"},
+    "fut-24": {"border": "#f472b6", "bg": "linear-gradient(155deg, rgba(131,24,67,0.92), rgba(15,23,42,0.92))", "accent": "#f9a8d4", "tag_bg": "rgba(244,114,182,0.22)"},
+    "fut-23": {"border": "#fbbf24", "bg": "linear-gradient(155deg, rgba(120,53,15,0.92), rgba(15,23,42,0.92))", "accent": "#fcd34d", "tag_bg": "rgba(251,191,36,0.22)"},
+    "fut-22": {"border": "#60a5fa", "bg": "linear-gradient(155deg, rgba(30,58,138,0.92), rgba(15,23,42,0.92))", "accent": "#93c5fd", "tag_bg": "rgba(96,165,250,0.22)"},
+    "fut-21": {"border": "#f87171", "bg": "linear-gradient(155deg, rgba(127,29,29,0.92), rgba(15,23,42,0.92))", "accent": "#fca5a5", "tag_bg": "rgba(248,113,113,0.22)"},
+    "fut-20": {"border": "#e2e8f0", "bg": "linear-gradient(155deg, rgba(30,41,59,0.94), rgba(15,23,42,0.94))", "accent": "#f8fafc", "tag_bg": "rgba(226,232,240,0.2)"},
+    "card": {"border": "#c084fc", "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))", "accent": "#e9d5ff", "tag_bg": "rgba(192,132,252,0.22)"},
+    "TOTW": {"border": "#eab308", "bg": "linear-gradient(160deg, rgba(24,24,27,0.96), rgba(66,32,6,0.94))", "accent": "#fde047", "tag_bg": "rgba(234,179,8,0.25)"},
+    "Hero": {"border": "#fb923c", "bg": "linear-gradient(160deg, rgba(67,20,7,0.94), rgba(15,23,42,0.94))", "accent": "#fdba74", "tag_bg": "rgba(251,146,60,0.25)"},
+    "Icone": {"border": "#f5f5f4", "bg": "linear-gradient(160deg, rgba(41,37,36,0.95), rgba(28,25,23,0.95))", "accent": "#fafaf9", "tag_bg": "rgba(245,245,244,0.22)"},
+}
+
 st.set_page_config(
     page_title="Soccer FFL Kompo",
     page_icon="⚽",
@@ -69,16 +85,25 @@ st.set_page_config(
 init_database()
 
 
+def _find_photo_src(photo_val: str) -> str:
+    p = str(photo_val or "").strip()
+    if not p or p.lower() == "nan":
+        return ""
+    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
+        return p
+    for d in PHOTOS_DIRS:
+        candidate = os.path.join(d, p) if d != "." else p
+        if os.path.isfile(candidate):
+            return resolve_field_image_src(p, "", d if d != "." else ".")
+    return ""
+
+
 def _has_player_photo(photo_val: str) -> bool:
     p = str(photo_val or "").strip()
     if not p or p.lower() == "nan":
         return False
-    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
+    if _find_photo_src(p):
         return True
-    for d in PHOTOS_DIRS:
-        candidate = os.path.join(d, p) if d != "." else p
-        if os.path.isfile(candidate):
-            return True
     return bool(os.path.splitext(p)[1])
 
 
@@ -221,15 +246,63 @@ def _balance_teams(pool: list[dict], tries: int = 400) -> tuple[list[dict], list
     return best_t1, best_t2
 
 
+def _get_card_theme(generation_label: str, special_card_label: str) -> dict:
+    for key in (special_card_label, generation_label):
+        if key in CARD_STYLE_PRESETS:
+            return CARD_STYLE_PRESETS[key]
+    return CARD_STYLE_PRESETS["Standard"]
+
+
 def _apply_visual_theme(font_family: str, card_title_px: int, card_radius_px: int, card_bg_alpha: float):
     css_block = (
         "<style>"
         "@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Montserrat:wght@500;700;800&family=Oswald:wght@500;700&family=Roboto+Mono:wght@500;700&display=swap');"
         f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, .stTextInput, .stTextArea {{ font-family: {font_family} !important; }}"
-        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; background: rgba(15, 23, 42, {card_bg_alpha}) !important; font-size: {card_title_px}px !important; }}"
+        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; font-size: {card_title_px}px !important; }}"
+        f".ffl-preview-card {{ border-radius: {card_radius_px}px; padding: 10px 8px; text-align: center; color: #ffffff; box-shadow: 0 8px 18px rgba(0,0,0,0.38); }}"
         "</style>"
     )
     st.markdown(css_block, unsafe_allow_html=True)
+
+
+def _render_players_card_preview(
+    players_list: list[dict],
+    generation_label: str,
+    special_card_label: str,
+    cols_per_row: int = 5,
+):
+    if not players_list:
+        st.info("Aucun joueur sélectionné pour l'aperçu cartes.")
+        return
+
+    theme = _get_card_theme(generation_label, special_card_label)
+    active_badge = " • ".join([
+        b for b in [
+            generation_label if generation_label and generation_label != "Aucune" else "",
+            special_card_label if special_card_label and special_card_label != "Standard" else "",
+        ] if b
+    ]) or "Standard"
+
+    cols = st.columns(min(cols_per_row, len(players_list)))
+    for idx, p in enumerate(players_list):
+        photo_src = _find_photo_src(p.get("Photo", ""))
+        has_ph = bool(p.get("HasPhoto")) or bool(photo_src)
+        visual_block = (
+            f"<img src='{photo_src}' alt='{p['Nom']}' style='width:54px;height:54px;object-fit:cover;border-radius:50%;border:2px solid {theme['accent']};margin:0 auto 4px auto;display:block;' />"
+            if photo_src
+            else f"<div style='font-size:20px;line-height:1.1;margin-bottom:4px;'>{'📷' if has_ph else '⚽'}</div>"
+        )
+        card_html = (
+            f"<div class='ffl-preview-card' style='background:{theme['bg']};border:2px solid {theme['border']};'>"
+            f"<div style='font-size:9px;letter-spacing:0.04em;color:{theme['accent']};background:{theme['tag_bg']};display:inline-block;padding:1px 7px;border-radius:999px;margin-bottom:5px;'>{active_badge}</div>"
+            f"{visual_block}"
+            f"<div style='font-weight:800;font-size:13px;line-height:1.2;'>{p['Nom']}</div>"
+            f"<div style='font-size:11px;font-weight:700;color:{theme['accent']};margin-top:3px;'>GEN {p.get('Note', '-')}</div>"
+            f"<div style='font-size:10px;opacity:0.85;margin-top:4px;'>ATT {p.get('Attaque', '-')} • DEF {p.get('Défense', '-')} • COL {p.get('Collectif', '-')}</div>"
+            "</div>"
+        )
+        with cols[idx % len(cols)]:
+            st.markdown(card_html, unsafe_allow_html=True)
 
 
 def _render_field_composition(
@@ -249,6 +322,7 @@ def _render_field_composition(
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
     img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR)
+    theme = _get_card_theme(generation_label, special_card_label)
 
     t1_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T1_")]
     t2_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T2_")]
@@ -275,7 +349,7 @@ def _render_field_composition(
         scale = float(p_cfg.get("scale", def_scale))
         w_pct = float(card_size_pct) * scale
         is_active = active_slot is not None and slot_id == active_slot
-        border_col = "#00f0ff" if is_active else team_col
+        border_col = "#00f0ff" if is_active else (theme["border"] if (generation_label != "Aucune" or special_card_label != "Standard") else team_col)
         z_idx = 25 if is_active else 10
         shadow_css = "0 0 16px rgba(0,240,255,0.75)" if is_active else "0 6px 14px rgba(0,0,0,0.45)"
 
@@ -290,7 +364,7 @@ def _render_field_composition(
 
         badge_html = (
             "<span style='font-size:9px;padding:1px 6px;border-radius:999px;"
-            f"background:rgba(255,255,255,0.14);margin-top:3px;'>{' • '.join(tag_bits)}</span>"
+            f"background:{theme['tag_bg']};margin-top:3px;'>{' • '.join(tag_bits)}</span>"
             if tag_bits
             else ""
         )
@@ -304,7 +378,7 @@ def _render_field_composition(
         card_html = (
             f"<div class='ffl-card-box' style='"
             f"position:absolute;left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;"
-            f"transform:translate(-50%,-50%);border:2px solid {border_col};"
+            f"transform:translate(-50%,-50%);border:2px solid {border_col};background:{theme['bg']};"
             "color:#ffffff;display:flex;flex-direction:column;"
             "align-items:center;justify-content:center;text-align:center;padding:4px;"
             f"font-weight:700;box-shadow:{shadow_css};z-index:{z_idx};pointer-events:none;'>"
@@ -346,6 +420,68 @@ def _render_field_composition(
     st.markdown(container_html, unsafe_allow_html=True)
 
 
+def _normalize_history_team_list(raw_json_str: str, names_csv: str, players_df: pd.DataFrame) -> list[dict]:
+    p_lookup = {str(r["Nom du Joueur"]): r for _, r in players_df.iterrows()} if not players_df.empty else {}
+    parsed = []
+    if raw_json_str and str(raw_json_str).strip() not in ("", "nan", "None"):
+        try:
+            data = json.loads(raw_json_str)
+            if isinstance(data, list):
+                for item in data:
+                    if not isinstance(item, dict):
+                        continue
+                    nom = str(item.get("Nom du Joueur") or item.get("Nom") or "").strip()
+                    if not nom:
+                        continue
+                    att = text_to_score(item.get("Attaque", 5))
+                    dfn = text_to_score(item.get("Défense", 5))
+                    gk = text_to_score(item.get("Gardien", 1))
+                    col = text_to_score(item.get("Collectif", 5))
+                    note = item.get("Note", round((att + dfn + col) / 3))
+                    ph = str(item.get("Photo") or (p_lookup[nom].get("Photo", "") if nom in p_lookup else ""))
+                    parsed.append({
+                        "Nom": nom,
+                        "Attaque": att,
+                        "Défense": dfn,
+                        "Gardien": gk,
+                        "Collectif": col,
+                        "Note": note,
+                        "Photo": ph,
+                        "HasPhoto": _has_player_photo(ph),
+                    })
+        except Exception:
+            parsed = []
+
+    if parsed:
+        return parsed
+
+    fallback = []
+    for raw_name in str(names_csv or "").split(","):
+        nom = raw_name.strip()
+        if not nom:
+            continue
+        if nom in p_lookup:
+            r = p_lookup[nom]
+            att = int(r["Attaque"])
+            dfn = int(r["Défense"])
+            gk = int(r["Gardien"])
+            col = int(r["Collectif"])
+            ph = str(r.get("Photo", "") or "")
+        else:
+            att, dfn, gk, col, ph = 5, 5, 1, 5, ""
+        fallback.append({
+            "Nom": nom,
+            "Attaque": att,
+            "Défense": dfn,
+            "Gardien": gk,
+            "Collectif": col,
+            "Note": round((att + dfn + col) / 3),
+            "Photo": ph,
+            "HasPhoto": _has_player_photo(ph),
+        })
+    return fallback
+
+
 st.title("⚽ Soccer FFL Kompo")
 
 if "ui_font_choice" not in st.session_state:
@@ -359,6 +495,31 @@ if "ui_card_alpha" not in st.session_state:
 if "ui_generation" not in st.session_state:
     st.session_state["ui_generation"] = "Aucune"
 if "ui_special_card" not in st.session_state:
+    st.session_state["ui_special_card"] = "Standard"
+
+all_field_keys, catalog_map = _sync_local_fields_and_load_catalog()
+players_df = load_players_df()
+jokers_df = load_jokers_df()
+states_df = load_injuries_states_df()
+fp_df = load_field_positions_df()
+gen_cfg_df = load_generations_config_df()
+cards_cfg_df = load_cards_config_df()
+
+gen_choices = ["Aucune"] + [str(g).strip() for g in gen_cfg_df["Génération"].tolist() if str(g).strip()] if not gen_cfg_df.empty else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]
+for g_def in ["fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]:
+    if g_def not in gen_choices:
+        gen_choices.append(g_def)
+
+special_choices = ["Standard", "TOTW", "Hero", "Icone", "Spéciale"]
+if not cards_cfg_df.empty and "Carte" in cards_cfg_df.columns:
+    for c_val in cards_cfg_df["Carte"].tolist():
+        cs = str(c_val).strip()
+        if cs and cs not in special_choices:
+            special_choices.append(cs)
+
+if st.session_state["ui_generation"] not in gen_choices:
+    st.session_state["ui_generation"] = "Aucune"
+if st.session_state["ui_special_card"] not in special_choices:
     st.session_state["ui_special_card"] = "Standard"
 
 _apply_visual_theme(
@@ -377,21 +538,12 @@ tab_match, tab_players, tab_jokers, tab_states, tab_calib, tab_history = st.tabs
     "📜 Historique",
 ])
 
-all_field_keys, catalog_map = _sync_local_fields_and_load_catalog()
-players_df = load_players_df()
-jokers_df = load_jokers_df()
-states_df = load_injuries_states_df()
-fp_df = load_field_positions_df()
-gen_cfg_df = load_generations_config_df()
-cards_cfg_df = load_cards_config_df()
-
 player_names = players_df["Nom du Joueur"].tolist() if not players_df.empty else []
 photo_lookup = {}
 if not players_df.empty:
     for _, r in players_df.iterrows():
         photo_lookup[str(r["Nom du Joueur"])] = _has_player_photo(r.get("Photo", ""))
 
-# Sélection vide au démarrage (aucun joueur présélectionné de base)
 if "selected_players_list" not in st.session_state:
     st.session_state["selected_players_list"] = []
 else:
@@ -403,6 +555,46 @@ else:
 # ONGLET 1 : COMPOSITION & MATCH
 # ==============================================================================
 with tab_match:
+    # Barre rapide : Cartes / Générations + Police accessibles directement
+    bar_c1, bar_c2, bar_c3, bar_c4 = st.columns([1.4, 1.3, 1.5, 1.5])
+    with bar_c1:
+        chosen_gen_match = st.selectbox(
+            "🧬 Génération carte :",
+            options=gen_choices,
+            index=gen_choices.index(st.session_state["ui_generation"]),
+            key="match_gen_select",
+        )
+        st.session_state["ui_generation"] = chosen_gen_match
+
+    with bar_c2:
+        chosen_sp_match = st.selectbox(
+            "🃏 Carte spéciale :",
+            options=special_choices,
+            index=special_choices.index(st.session_state["ui_special_card"]),
+            key="match_special_select",
+        )
+        st.session_state["ui_special_card"] = chosen_sp_match
+
+    with bar_c3:
+        font_keys = list(FONT_OPTIONS.keys())
+        chosen_font_match = st.selectbox(
+            "🔤 Police :",
+            options=font_keys,
+            index=font_keys.index(st.session_state["ui_font_choice"]) if st.session_state["ui_font_choice"] in font_keys else 0,
+            key="match_font_select",
+        )
+        if chosen_font_match != st.session_state["ui_font_choice"]:
+            st.session_state["ui_font_choice"] = chosen_font_match
+            st.rerun()
+
+    with bar_c4:
+        chosen_match_field = st.selectbox(
+            "🏟️ Terrain :",
+            options=all_field_keys if all_field_keys else [""],
+            format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
+            key="match_field_choice",
+        )
+
     # 1. Analyse de convocation WhatsApp
     with st.expander("💬 Analyse de convocation WhatsApp", expanded=False):
         wa_text = st.text_area(
@@ -486,13 +678,6 @@ with tab_match:
                 st.rerun()
 
     selected_players = st.session_state.get("selected_players_list", [])
-    if selected_players:
-        st.caption(
-            f"**Sélectionnés ({len(selected_players)}) :** "
-            + ", ".join([f"{n}{' 📷' if photo_lookup.get(n, False) else ''}" for n in selected_players])
-        )
-    else:
-        st.caption("**Sélectionnés (0) :** Aucun joueur sélectionné pour l'instant.")
 
     state_map = {}
     if not states_df.empty:
@@ -530,6 +715,7 @@ with tab_match:
         gk = max(1, min(10, int(row["Gardien"]) + mod["Gardien"]))
         col = max(1, min(10, int(row["Collectif"]) + mod["Collectif"]))
         note = round((att + dfn + col) / 3)
+        ph = str(row.get("Photo", "") or "")
         pool.append({
             "Nom": pname,
             "Attaque": att,
@@ -537,23 +723,24 @@ with tab_match:
             "Gardien": gk,
             "Collectif": col,
             "Note": note,
-            "HasPhoto": _has_player_photo(row.get("Photo", "")),
+            "Photo": ph,
+            "HasPhoto": _has_player_photo(ph),
         })
 
-    c_btn1, c_btn2 = st.columns([1, 2])
-    with c_btn1:
-        if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
-            t1, t2 = _balance_teams(pool)
-            st.session_state["team1_comp"] = t1
-            st.session_state["team2_comp"] = t2
+    # Aperçu des joueurs sélectionnés selon les cartes choisies
+    if pool:
+        with st.expander(f"🃏 Aperçu des joueurs sélectionnés ({len(pool)}) — {st.session_state['ui_generation']} / {st.session_state['ui_special_card']}", expanded=True):
+            _render_players_card_preview(
+                players_list=pool,
+                generation_label=st.session_state["ui_generation"],
+                special_card_label=st.session_state["ui_special_card"],
+                cols_per_row=5,
+            )
 
-    with c_btn2:
-        chosen_match_field = st.selectbox(
-            "Terrain d'affichage :",
-            options=all_field_keys if all_field_keys else [""],
-            format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
-            key="match_field_choice",
-        )
+    if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
+        t1, t2 = _balance_teams(pool)
+        st.session_state["team1_comp"] = t1
+        st.session_state["team2_comp"] = t2
 
     if "team1_comp" not in st.session_state or "team2_comp" not in st.session_state:
         t1_init, t2_init = _balance_teams(pool)
@@ -851,11 +1038,8 @@ with tab_calib:
                     st.rerun()
 
     with sub_t2:
-        gen_list = ["Aucune"] + [g for g in gen_cfg_df["Génération"].tolist() if str(g).strip()] if not gen_cfg_df.empty else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24"]
         cur_gen = st.session_state.get("ui_generation", "Aucune")
-        if cur_gen not in gen_list:
-            gen_list.append(cur_gen)
-        chosen_gen = st.selectbox("Génération active sur les cartes :", options=gen_list, index=gen_list.index(cur_gen), key="sel_active_gen")
+        chosen_gen = st.selectbox("Génération active sur les cartes :", options=gen_choices, index=gen_choices.index(cur_gen), key="sel_active_gen")
         st.session_state["ui_generation"] = chosen_gen
 
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
@@ -873,15 +1057,8 @@ with tab_calib:
             st.rerun()
 
     with sub_t3:
-        special_opts = ["Standard", "TOTW", "Hero", "Icone", "Spéciale"]
-        if not cards_cfg_df.empty and "Carte" in cards_cfg_df.columns:
-            for c_val in cards_cfg_df["Carte"].tolist():
-                if str(c_val).strip() and str(c_val).strip() not in special_opts:
-                    special_opts.append(str(c_val).strip())
         cur_sp = st.session_state.get("ui_special_card", "Standard")
-        if cur_sp not in special_opts:
-            special_opts.append(cur_sp)
-        chosen_sp = st.selectbox("Style / Type de carte actif :", options=special_opts, index=special_opts.index(cur_sp), key="sel_active_special_card")
+        chosen_sp = st.selectbox("Style / Type de carte actif :", options=special_choices, index=special_choices.index(cur_sp), key="sel_active_special_card")
         st.session_state["ui_special_card"] = chosen_sp
 
         edited_cards = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_editor")
@@ -916,13 +1093,125 @@ with tab_calib:
             st.rerun()
 
 # ==============================================================================
-# ONGLET 6 : HISTORIQUE
+# ONGLET 6 : HISTORIQUE & RÉGÉNÉRATION
 # ==============================================================================
 with tab_history:
-    st.subheader("📜 Historique des Matchs")
+    st.subheader("📜 Historique des Matchs & Régénération")
     hist_df = load_history_df()
     if hist_df.empty:
         st.info("Aucun match enregistré pour le moment.")
     else:
         display_cols = [c for c in ["Match_ID", "Date", "T1_Joueurs", "T2_Joueurs", "T1_Att", "T1_Def", "T2_Att", "T2_Def"] if c in hist_df.columns]
         st.dataframe(hist_df[display_cols], width="stretch", hide_index=True)
+
+        st.divider()
+        st.markdown("### 🔄 Régénérer un match avec choix de Carte, Terrain & Police")
+
+        match_labels = []
+        for idx, r in hist_df.iterrows():
+            mid = str(r.get("Match_ID") or f"Match_{idx}")
+            dt_s = str(r.get("Date") or "")
+            t1_s = str(r.get("T1_Joueurs") or "")
+            t2_s = str(r.get("T2_Joueurs") or "")
+            match_labels.append((idx, f"{mid} ({dt_s}) — {t1_s} vs {t2_s}"))
+
+        sel_hist_idx = st.selectbox(
+            "Match à régénérer :",
+            options=[item[0] for item in match_labels],
+            format_func=lambda i: dict(match_labels)[i],
+            key="hist_regen_select",
+        )
+
+        hc1, hc2, hc3, hc4 = st.columns(4)
+        with hc1:
+            regen_gen = st.selectbox(
+                "Génération carte :",
+                options=gen_choices,
+                index=gen_choices.index(st.session_state["ui_generation"]),
+                key="hist_regen_gen",
+            )
+        with hc2:
+            regen_sp = st.selectbox(
+                "Carte spéciale :",
+                options=special_choices,
+                index=special_choices.index(st.session_state["ui_special_card"]),
+                key="hist_regen_sp",
+            )
+        with hc3:
+            regen_field = st.selectbox(
+                "Terrain :",
+                options=all_field_keys if all_field_keys else [""],
+                format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
+                key="hist_regen_field",
+            )
+        with hc4:
+            font_keys = list(FONT_OPTIONS.keys())
+            regen_font = st.selectbox(
+                "Police :",
+                options=font_keys,
+                index=font_keys.index(st.session_state["ui_font_choice"]) if st.session_state["ui_font_choice"] in font_keys else 0,
+                key="hist_regen_font",
+            )
+
+        r_cols = st.columns([1.2, 1.2, 2.6])
+        with r_cols[0]:
+            if st.button("🔄 Régénérer l'aperçu ici", type="primary", key="btn_hist_regen_preview"):
+                st.session_state["ui_generation"] = regen_gen
+                st.session_state["ui_special_card"] = regen_sp
+                st.session_state["ui_font_choice"] = regen_font
+                st.session_state["hist_active_preview_idx"] = sel_hist_idx
+                st.session_state["hist_active_field"] = regen_field
+                st.rerun()
+
+        with r_cols[1]:
+            if st.button("📤 Envoyer vers Composition & Match", key="btn_hist_to_match"):
+                chosen_row = hist_df.iloc[sel_hist_idx]
+                ht1 = _normalize_history_team_list(chosen_row.get("Team1_JSON", ""), chosen_row.get("T1_Joueurs", ""), players_df)
+                ht2 = _normalize_history_team_list(chosen_row.get("Team2_JSON", ""), chosen_row.get("T2_Joueurs", ""), players_df)
+                merged_names = [p["Nom"] for p in (ht1 + ht2) if p["Nom"] in player_names]
+                st.session_state["selected_players_list"] = merged_names
+                for pname in player_names:
+                    st.session_state[f"pchk_{pname}"] = pname in merged_names
+                st.session_state["team1_comp"] = ht1
+                st.session_state["team2_comp"] = ht2
+                st.session_state["ui_generation"] = regen_gen
+                st.session_state["ui_special_card"] = regen_sp
+                st.session_state["ui_font_choice"] = regen_font
+                st.success("Composition chargée dans l'onglet Composition & Match.")
+                st.rerun()
+
+        active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
+        active_h_field = st.session_state.get("hist_active_field", regen_field)
+        h_row = hist_df.iloc[active_h_idx]
+        ht1 = _normalize_history_team_list(h_row.get("Team1_JSON", ""), h_row.get("T1_Joueurs", ""), players_df)
+        ht2 = _normalize_history_team_list(h_row.get("Team2_JSON", ""), h_row.get("T2_Joueurs", ""), players_df)
+
+        st.markdown("#### Aperçu cartes des joueurs du match")
+        _render_players_card_preview(
+            players_list=ht1 + ht2,
+            generation_label=st.session_state["ui_generation"],
+            special_card_label=st.session_state["ui_special_card"],
+            cols_per_row=5,
+        )
+
+        if active_h_field:
+            fp_h = fp_df[fp_df["field_name"] == active_h_field]
+            h_size = float(fp_h["card_size_pct"].iloc[0]) if not fp_h.empty else 13.5
+            h_pos = {}
+            if not fp_h.empty:
+                try:
+                    h_pos = json.loads(fp_h["pos_json"].iloc[0] or "{}")
+                except Exception:
+                    h_pos = {}
+            _render_field_composition(
+                field_key=active_h_field,
+                cat_map=catalog_map,
+                team1=ht1,
+                team2=ht2,
+                card_size_pct=h_size,
+                pos_dict=h_pos,
+                min_height_px=560,
+                max_width_px=1200,
+                generation_label=st.session_state["ui_generation"],
+                special_card_label=st.session_state["ui_special_card"],
+            )
