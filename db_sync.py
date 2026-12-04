@@ -566,19 +566,27 @@ def delete_field_catalog_item(file_key: str):
 
 # --- JOUEURS ---
 def load_players_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query(
-        'SELECT "Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif", "Surnoms", "Photo" FROM players',
-        conn,
-    )
-    conn.close()
+    cols = ["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif", "Surnoms", "Photo"]
+    empty_df = pd.DataFrame(columns=cols)
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query("SELECT * FROM players", conn)
+        conn.close()
+    except Exception:
+        return empty_df
+
     if df.empty:
-        return pd.DataFrame(columns=["Nom du Joueur", "Attaque", "Défense", "Gardien", "Collectif", "Surnoms", "Photo"])
+        return empty_df
+
+    for c_name in cols:
+        if c_name not in df.columns:
+            df[c_name] = 1 if c_name == "Gardien" else (5 if c_name in ("Attaque", "Défense", "Collectif") else "")
+
     for col in ["Attaque", "Défense", "Gardien", "Collectif"]:
         df[col] = df[col].apply(text_to_score)
     for col in ["Nom du Joueur", "Surnoms", "Photo"]:
         df[col] = df[col].fillna("").astype(str)
-    return df
+    return df[cols]
 
 
 def save_players_df(df: pd.DataFrame):
@@ -621,13 +629,15 @@ def load_jokers_df() -> pd.DataFrame:
     try:
         conn = _get_conn()
         _ensure_jokers_schema(conn)
-        df = pd.read_sql_query(
-            'SELECT "Nom Joker", "Joueur Rattaché", "Note Globale", "Attaque", "Défense", "Gardien", "Collectif", "Photo" FROM jokers ORDER BY id ASC',
-            conn,
-        )
+        df = pd.read_sql_query("SELECT * FROM jokers ORDER BY id ASC", conn)
         conn.close()
     except Exception:
-        return empty_df
+        try:
+            conn = _get_conn()
+            df = pd.read_sql_query("SELECT * FROM jokers", conn)
+            conn.close()
+        except Exception:
+            return empty_df
 
     if df.empty:
         return empty_df
@@ -689,18 +699,26 @@ def save_jokers_df(df: pd.DataFrame):
 
 # --- ÉTATS & BLESSURES ---
 def load_injuries_states_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query(
-        'SELECT "État / Blessure", "Modif Attaque", "Modif Défense", "Modif Gardien", "Modif Collectif" FROM injuries_states',
-        conn,
-    )
-    conn.close()
+    cols = ["État / Blessure", "Modif Attaque", "Modif Défense", "Modif Gardien", "Modif Collectif"]
+    empty_df = pd.DataFrame(columns=cols)
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query("SELECT * FROM injuries_states", conn)
+        conn.close()
+    except Exception:
+        return empty_df
+
     if df.empty:
-        return pd.DataFrame(columns=["État / Blessure", "Modif Attaque", "Modif Défense", "Modif Gardien", "Modif Collectif"])
+        return empty_df
+
+    for c_name in cols:
+        if c_name not in df.columns:
+            df[c_name] = "" if c_name == "État / Blessure" else 0
+
     df["État / Blessure"] = df["État / Blessure"].fillna("").astype(str)
     for col in ["Modif Attaque", "Modif Défense", "Modif Gardien", "Modif Collectif"]:
         df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype(int)
-    return df
+    return df[cols]
 
 
 def save_injuries_states_df(df: pd.DataFrame):
@@ -736,18 +754,57 @@ def save_injuries_states_df(df: pd.DataFrame):
 
 # --- CALIBRAGE GÉNÉRATIONS & CARTES ---
 def load_generations_config_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query(
-        'SELECT "Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)" FROM generation_config',
-        conn,
-    )
-    conn.close()
+    cols = ["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]
+    empty_df = pd.DataFrame(columns=cols)
+    try:
+        conn = _get_conn()
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS generation_config (
+                "Génération" TEXT PRIMARY KEY,
+                "Taille (%)" REAL DEFAULT 82.0,
+                "Pos_X (%)" REAL DEFAULT 50.0,
+                "Pos_Y (%)" REAL DEFAULT 35.0
+            )
+            """
+        )
+        conn.commit()
+        df = pd.read_sql_query("SELECT * FROM generation_config", conn)
+        conn.close()
+    except Exception:
+        return empty_df
+
     if df.empty:
-        return pd.DataFrame(columns=["Génération", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"])
+        return empty_df
+
+    rename_map = {}
+    for c_name in df.columns:
+        low = str(c_name).strip().lower()
+        if low in ("generation", "génération", "serie", "série") and "Génération" not in df.columns:
+            rename_map[c_name] = "Génération"
+        elif low in ("taille", "taille (%)", "size") and "Taille (%)" not in df.columns:
+            rename_map[c_name] = "Taille (%)"
+        elif low in ("pos_x", "pos_x (%)", "x") and "Pos_X (%)" not in df.columns:
+            rename_map[c_name] = "Pos_X (%)"
+        elif low in ("pos_y", "pos_y (%)", "y") and "Pos_Y (%)" not in df.columns:
+            rename_map[c_name] = "Pos_Y (%)"
+    if rename_map:
+        df = df.rename(columns=rename_map)
+
+    if "Génération" not in df.columns:
+        df["Génération"] = ""
     df["Génération"] = df["Génération"].fillna("").astype(str)
-    for col in ["Taille (%)", "Pos_X (%)", "Pos_Y (%)"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(DEFAULT_PHOTO_SIZE_PCT if "Taille" in col else 50.0)
-    return df
+
+    for col, default_val in [
+        ("Taille (%)", DEFAULT_PHOTO_SIZE_PCT),
+        ("Pos_X (%)", DEFAULT_PHOTO_X_PCT),
+        ("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT),
+    ]:
+        if col not in df.columns:
+            df[col] = default_val
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(default_val)
+
+    return df[cols]
 
 
 def save_generations_config_df(df: pd.DataFrame):
@@ -780,18 +837,32 @@ def save_generations_config_df(df: pd.DataFrame):
 
 
 def load_cards_config_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query(
-        'SELECT "Carte", "Taille (%)", "Pos_X (%)", "Pos_Y (%)" FROM cartes_config',
-        conn,
-    )
-    conn.close()
+    cols = ["Carte", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"]
+    empty_df = pd.DataFrame(columns=cols)
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query("SELECT * FROM cartes_config", conn)
+        conn.close()
+    except Exception:
+        return empty_df
+
     if df.empty:
-        return pd.DataFrame(columns=["Carte", "Taille (%)", "Pos_X (%)", "Pos_Y (%)"])
+        return empty_df
+
+    if "Carte" not in df.columns:
+        df["Carte"] = ""
     df["Carte"] = df["Carte"].fillna("").astype(str)
-    for col in ["Taille (%)", "Pos_X (%)", "Pos_Y (%)"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(DEFAULT_PHOTO_SIZE_PCT if "Taille" in col else 50.0)
-    return df
+
+    for col, default_val in [
+        ("Taille (%)", DEFAULT_PHOTO_SIZE_PCT),
+        ("Pos_X (%)", DEFAULT_PHOTO_X_PCT),
+        ("Pos_Y (%)", DEFAULT_PHOTO_Y_PCT),
+    ]:
+        if col not in df.columns:
+            df[col] = default_val
+        df[col] = pd.to_numeric(df[col], errors="coerce").fillna(default_val)
+
+    return df[cols]
 
 
 def save_cards_config_df(df: pd.DataFrame):
@@ -825,11 +896,15 @@ def save_cards_config_df(df: pd.DataFrame):
 
 # --- POSITIONS & ÉCHELLES PAR TERRAIN ---
 def load_field_positions_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query("SELECT field_name, card_size_pct, pos_json FROM field_positions", conn)
-    conn.close()
+    empty_df = pd.DataFrame(columns=["field_name", "card_size_pct", "pos_json"])
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query("SELECT field_name, card_size_pct, pos_json FROM field_positions", conn)
+        conn.close()
+    except Exception:
+        return empty_df
     if df.empty:
-        return pd.DataFrame(columns=["field_name", "card_size_pct", "pos_json"])
+        return empty_df
     df["field_name"] = df["field_name"].fillna("").astype(str)
     df["card_size_pct"] = pd.to_numeric(df["card_size_pct"], errors="coerce").fillna(13.5)
     df["pos_json"] = df["pos_json"].fillna("{}").astype(str)
@@ -865,10 +940,13 @@ def delete_field_position(field_name: str):
 
 # --- HISTORIQUE ---
 def load_history_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query("SELECT * FROM history ORDER BY id DESC", conn)
-    conn.close()
-    return df
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query("SELECT * FROM history ORDER BY id DESC", conn)
+        conn.close()
+        return df
+    except Exception:
+        return pd.DataFrame()
 
 
 def insert_history_match(
