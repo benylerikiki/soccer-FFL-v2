@@ -48,43 +48,57 @@ def text_to_score(val) -> int:
 
 def _ensure_fields_catalog_table(conn: sqlite3.Connection):
     """Garantit que la table `fields_catalog` existe avant toute requête."""
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS fields_catalog (
-            file_key TEXT PRIMARY KEY,
-            display_name TEXT NOT NULL,
-            image_b64 TEXT DEFAULT '',
-            updated_at TEXT DEFAULT ''
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS fields_catalog (
+                file_key TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                image_b64 TEXT DEFAULT '',
+                updated_at TEXT DEFAULT ''
+            )
+            """
         )
-        """
-    )
-    conn.commit()
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
 
 
 def _ensure_jokers_schema(conn: sqlite3.Connection):
-    """Crée ou migre la table `jokers` pour garantir la présence de toutes les colonnes attendues."""
+    """Crée ou migre la table `jokers` en toute sécurité (insensible à la casse)."""
     c = conn.cursor()
-    c.execute(
-        """
-        CREATE TABLE IF NOT EXISTS jokers (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            "Nom Joker" TEXT,
-            "Joueur Rattaché" TEXT DEFAULT 'Aucun',
-            "Note Globale" INTEGER DEFAULT 5,
-            "Attaque" INTEGER DEFAULT 5,
-            "Défense" INTEGER DEFAULT 5,
-            "Gardien" INTEGER DEFAULT 1,
-            "Collectif" INTEGER DEFAULT 5,
-            "Photo" TEXT DEFAULT ''
+    try:
+        c.execute(
+            """
+            CREATE TABLE IF NOT EXISTS jokers (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                "Nom Joker" TEXT,
+                "Joueur Rattaché" TEXT DEFAULT 'Aucun',
+                "Note Globale" INTEGER DEFAULT 5,
+                "Attaque" INTEGER DEFAULT 5,
+                "Défense" INTEGER DEFAULT 5,
+                "Gardien" INTEGER DEFAULT 1,
+                "Collectif" INTEGER DEFAULT 5,
+                "Photo" TEXT DEFAULT ''
+            )
+            """
         )
-        """
-    )
-    c.execute('PRAGMA table_info("jokers")')
-    existing_cols = {row[1] for row in c.fetchall()}
-    for col_name, col_type, default_sql in JOKERS_REQUIRED_COLS:
-        if col_name not in existing_cols:
-            c.execute(f'ALTER TABLE jokers ADD COLUMN "{col_name}" {col_type} DEFAULT {default_sql}')
-    conn.commit()
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+
+    try:
+        c.execute('PRAGMA table_info("jokers")')
+        existing_cols_lower = {str(row[1]).strip().lower() for row in c.fetchall()}
+        for col_name, col_type, default_sql in JOKERS_REQUIRED_COLS:
+            if col_name.strip().lower() not in existing_cols_lower:
+                try:
+                    c.execute(f'ALTER TABLE jokers ADD COLUMN "{col_name}" {col_type} DEFAULT {default_sql}')
+                    conn.commit()
+                except sqlite3.OperationalError:
+                    pass
+    except sqlite3.OperationalError:
+        pass
 
 
 def _get_conn() -> sqlite3.Connection:
