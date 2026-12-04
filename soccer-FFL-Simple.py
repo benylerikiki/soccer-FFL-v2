@@ -851,4 +851,585 @@ with tab_match:
                 st.write(f"**Joueurs détectés ({len(st.session_state['wa_last_players'])}) :** {', '.join(st.session_state['wa_last_players']) or 'Aucun'}")
                 if st.session_state.get("wa_last_jokers"):
                     st.write(f"**Jokers détectés :** {', '.join(st.session_state['wa_last_jokers'])}")
-                if st.session_
+                if st.session_state.get("wa_last_unmatched"):
+                    st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
+
+    with st.expander("📋 Liste des joueurs à cliquer (icône 📷 si photo présente)", expanded=True):
+        search_q = st.text_input(
+            "Filtrer un joueur / surnom :",
+            value="",
+            placeholder="Tape un nom...",
+            key="quick_player_filter",
+        ).strip().lower()
+
+        filtered_players = []
+        if not players_df.empty:
+            for _, r in players_df.iterrows():
+                pname = str(r["Nom du Joueur"])
+                surn = str(r.get("Surnoms", "") or "")
+                if not search_q or search_q in pname.lower() or search_q in surn.lower():
+                    filtered_players.append(pname)
+
+        if not filtered_players:
+            st.info("Aucun joueur trouvé.")
+        else:
+            grid_cols = st.columns(5)
+            for idx, pname in enumerate(filtered_players):
+                chk_key = f"pchk_{pname}"
+                if chk_key not in st.session_state:
+                    st.session_state[chk_key] = False
+                has_ph = photo_lookup.get(pname, False)
+                lbl = f"{pname} 📷" if has_ph else pname
+                with grid_cols[idx % 5]:
+                    st.checkbox(lbl, key=chk_key)
+
+    selected_players = [pname for pname in player_names if bool(st.session_state.get(f"pchk_{pname}", False))]
+
+    state_map = {}
+    if not states_df.empty:
+        for _, r in states_df.iterrows():
+            state_map[r["État / Blessure"]] = {
+                "Attaque": int(r["Modif Attaque"]),
+                "Défense": int(r["Modif Défense"]),
+                "Gardien": int(r["Modif Gardien"]),
+                "Collectif": int(r["Modif Collectif"]),
+            }
+
+    state_options = ["En forme (0)"] + list(state_map.keys())
+    player_states = {}
+    if selected_players:
+        with st.expander("🩺 Ajuster l'état / forme des joueurs sélectionnés", expanded=False):
+            cols_st = st.columns(min(3, len(selected_players)))
+            for idx, pname in enumerate(selected_players):
+                with cols_st[idx % len(cols_st)]:
+                    player_states[pname] = st.selectbox(
+                        pname,
+                        options=state_options,
+                        index=0,
+                        key=f"pstate_{pname}",
+                    )
+
+    p_lookup = {r["Nom du Joueur"]: r for _, r in players_df.iterrows()} if not players_df.empty else {}
+    pool = []
+    for pname in selected_players:
+        row = p_lookup.get(pname)
+        if row is None:
+            continue
+        mod = state_map.get(player_states.get(pname, ""), {"Attaque": 0, "Défense": 0, "Gardien": 0, "Collectif": 0})
+        att = max(1, min(10, int(row["Attaque"]) + mod["Attaque"]))
+        dfn = max(1, min(10, int(row["Défense"]) + mod["Défense"]))
+        gk = max(1, min(10, int(row["Gardien"]) + mod["Gardien"]))
+        col = max(1, min(10, int(row["Collectif"]) + mod["Collectif"]))
+        note = round((att + dfn + col) / 3)
+        ph = str(row.get("Photo", "") or "")
+        pool.append({
+            "Nom": pname,
+            "Attaque": att,
+            "Défense": dfn,
+            "Gardien": gk,
+            "Collectif": col,
+            "Note": note,
+            "Photo": ph,
+            "HasPhoto": _has_player_photo(ph, player_name=pname),
+        })
+
+    st.divider()
+    cur_series_match = _render_card_selector_after_selection(
+        prefix="match",
+        series_choices=series_choices,
+    )
+    match_photo_cfg = _get_card_photo_placement(cur_series_match, cards_cfg_df)
+
+    opt_c1, opt_c2 = st.columns([1.5, 1.5])
+    with opt_c1:
+        _render_local_font_selectbox(widget_key="match_w_font", label="🔤 Police (/fonts) :")
+
+    with opt_c2:
+        chosen_match_field = st.selectbox(
+            "🏟️ Terrain d'affichage :",
+            options=all_field_keys if all_field_keys else [""],
+            format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
+            key="match_field_choice",
+        )
+
+    st.markdown("#### 👀 Aperçu des cartes sélectionnées avant génération du match")
+    _render_players_card_preview(
+        players_list=pool,
+        series_label=cur_series_match,
+        card_images_map=card_images_map,
+        photo_cfg=match_photo_cfg,
+        font_px=int(st.session_state["ui_card_font_px"]),
+        cols_per_row=5,
+    )
+
+    if st.button("⚖️ Générer / Équilibrer les équipes", type="primary", key="btn_balance_teams"):
+        if not pool:
+            st.warning("Sélectionne au moins un joueur avant de générer le match.")
+        else:
+            t1, t2 = _balance_teams(pool)
+            st.session_state["team1_comp"] = t1
+            st.session_state["team2_comp"] = t2
+            st.session_state["match_generated_ready"] = True
+
+    t1 = st.session_state.get("team1_comp", [])
+    t2 = st.session_state.get("team2_comp", [])
+    s1 = _compute_team_stats(t1)
+    s2 = _compute_team_stats(t2)
+
+    m1, m2 = st.columns(2)
+    with m1:
+        st.markdown(f"### 🔵 Équipe 1 — ATT {s1[0]} | DEF {s1[1]} | GK {s1[2]} | COL {s1[3]}")
+        st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''}" for p in t1]) or "Aucun joueur")
+    with m2:
+        st.markdown(f"### 🔴 Équipe 2 — ATT {s2[0]} | DEF {s2[1]} | GK {s2[2]} | COL {s2[3]}")
+        st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''}" for p in t2]) or "Aucun joueur")
+
+    if chosen_match_field and (t1 or t2):
+        fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
+        m_size = float(fp_match["card_size_pct"].iloc[0]) if not fp_match.empty else 13.5
+        m_pos = {}
+        if not fp_match.empty:
+            try:
+                m_pos = json.loads(fp_match["pos_json"].iloc[0] or "{}")
+            except Exception:
+                m_pos = {}
+        _render_field_composition(
+            field_key=chosen_match_field,
+            cat_map=catalog_map,
+            team1=t1,
+            team2=t2,
+            card_size_pct=m_size,
+            pos_dict=m_pos,
+            fonts_catalog=fonts_catalog,
+            selected_font_file=st.session_state["ui_font_file"],
+            card_images_map=card_images_map,
+            photo_cfg=match_photo_cfg,
+            card_title_px=int(st.session_state["ui_card_font_px"]),
+            height_px=640,
+            series_label=cur_series_match,
+        )
+
+    if (t1 or t2) and st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
+        now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        match_id = f"M_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}"
+        insert_history_match(
+            match_id=match_id,
+            now_str=now_str,
+            t1_names=", ".join([p["Nom"] for p in t1]),
+            t1_stats=s1,
+            t2_names=", ".join([p["Nom"] for p in t2]),
+            t2_stats=s2,
+            team1_json=json.dumps(t1, ensure_ascii=False),
+            team2_json=json.dumps(t2, ensure_ascii=False),
+        )
+        st.success(f"Match {match_id} enregistré dans l'historique.")
+
+# ==============================================================================
+# ONGLET 2 : JOUEURS
+# ==============================================================================
+with tab_players:
+    st.subheader("👥 Base des Joueurs")
+    with_photo_cnt = sum(1 for v in photo_lookup.values() if v)
+    st.caption(f"Total joueurs : {len(players_df)} — Avec photo trouvée (📷) : {with_photo_cnt}")
+
+    edited_players = st.data_editor(
+        players_df,
+        num_rows="dynamic",
+        width="stretch",
+        key="players_editor",
+    )
+    if st.button("💾 Sauvegarder les joueurs", key="btn_save_players"):
+        save_players_df(edited_players)
+        st.success("Joueurs enregistrés dans la BDD.")
+        st.rerun()
+
+# ==============================================================================
+# ONGLET 3 : JOKERS
+# ==============================================================================
+with tab_jokers:
+    st.subheader("🃏 Base des Jokers")
+    edited_jokers = st.data_editor(
+        jokers_df,
+        num_rows="dynamic",
+        width="stretch",
+        key="jokers_editor",
+    )
+    if st.button("💾 Sauvegarder les jokers", key="btn_save_jokers"):
+        save_jokers_df(edited_jokers)
+        st.success("Jokers enregistrés dans la BDD.")
+        st.rerun()
+
+# ==============================================================================
+# ONGLET 4 : ÉTATS & BLESSURES
+# ==============================================================================
+with tab_states:
+    st.subheader("🩺 États, Forme & Blessures")
+    edited_states = st.data_editor(
+        states_df,
+        num_rows="dynamic",
+        width="stretch",
+        key="states_editor",
+    )
+    if st.button("💾 Sauvegarder les états", key="btn_save_states"):
+        save_injuries_states_df(edited_states)
+        st.success("États enregistrés dans la BDD.")
+        st.rerun()
+
+# ==============================================================================
+# ONGLET 5 : CALIBRAGE, CARTES & POLICE
+# ==============================================================================
+with tab_calib:
+    st.subheader("📐 Calibrage Terrains, Cartes & Police")
+
+    sub_t1, sub_t2, sub_t3 = st.tabs([
+        "🏟️ Terrain & Positions 3D",
+        "🃏 Config Cartes (database_cartes_config.xlsx)",
+        "🔤 Police (/fonts) & Style Cartes",
+    ])
+
+    with sub_t1:
+        st.caption("Upload direct en BDD, renommage à chaud sans toucher au nom du fichier, et aperçu grand format.")
+
+        with st.expander("📤 Ajouter un terrain dans la BDD", expanded=False):
+            up_c1, up_c2 = st.columns([2, 2])
+            with up_c1:
+                uploaded_field = st.file_uploader(
+                    "Choisir un visuel de terrain (PNG / JPG / WEBP)",
+                    type=["png", "jpg", "jpeg", "webp"],
+                    key="up_field_file",
+                )
+            with up_c2:
+                default_lbl = os.path.splitext(uploaded_field.name)[0] if uploaded_field else ""
+                custom_lbl = st.text_input(
+                    "Nom d'affichage en BDD (optionnel)",
+                    value=default_lbl,
+                    placeholder="Ex: Terrain Volcan 3D",
+                    key="up_field_label",
+                )
+            if uploaded_field is not None and st.button("📥 Enregistrer dans la BDD", key="btn_add_field_db"):
+                final_lbl = custom_lbl.strip() or os.path.splitext(uploaded_field.name)[0]
+                upsert_field_catalog_item(
+                    file_key=uploaded_field.name,
+                    display_name=final_lbl,
+                    image_bytes=uploaded_field.getvalue(),
+                )
+                st.success(f"Terrain « {final_lbl} » ajouté en BDD.")
+                st.rerun()
+
+        if not all_field_keys:
+            st.info("Aucun terrain disponible. Ajoute un visuel via l'upload ci-dessus ou dans `terrains/`.")
+        else:
+            sel_c, ren_c = st.columns([2, 2])
+            with sel_c:
+                selected_key = st.selectbox(
+                    "Terrain à calibrer :",
+                    options=all_field_keys,
+                    format_func=lambda k: f"{catalog_map.get(k, {}).get('display_name') or os.path.splitext(k)[0]}  ({k})",
+                    key="calib_selected_field_key",
+                )
+
+            cur_info = catalog_map.get(selected_key, {})
+            cur_name = cur_info.get("display_name") or os.path.splitext(selected_key)[0]
+
+            with ren_c:
+                edited_field_name = st.text_input(
+                    "Renommer ce terrain (BDD) :",
+                    value=cur_name,
+                    key=f"rename_input_{selected_key}",
+                )
+                act_c1, act_c2 = st.columns([1, 1])
+                with act_c1:
+                    if st.button("💾 Renommer", key=f"btn_rename_apply_{selected_key}"):
+                        if edited_field_name.strip():
+                            rename_field_display_name(selected_key, edited_field_name.strip())
+                            st.success(f"Renommé en « {edited_field_name.strip()} ».")
+                            st.rerun()
+                with act_c2:
+                    if st.button("🗑️ Supprimer BDD", key=f"btn_delete_field_db_{selected_key}"):
+                        delete_field_catalog_item(selected_key)
+                        st.warning(f"« {cur_name} » supprimé de la BDD.")
+                        st.rerun()
+
+            fp_sub = fp_df[fp_df["field_name"] == selected_key]
+            base_sz_def = float(fp_sub["card_size_pct"].iloc[0]) if not fp_sub.empty else 13.5
+            saved_map = {}
+            if not fp_sub.empty:
+                try:
+                    saved_map = json.loads(fp_sub["pos_json"].iloc[0] or "{}")
+                except Exception:
+                    saved_map = {}
+
+            pos_dict = {}
+            for slot_id, _, dx, dy, ds in DEFAULT_SLOTS:
+                item = saved_map.get(slot_id, {})
+                pos_dict[slot_id] = {
+                    "x": float(item.get("x", dx)),
+                    "y": float(item.get("y", dy)),
+                    "scale": float(item.get("scale", ds)),
+                }
+
+            active_title = edited_field_name.strip() or cur_name
+            st.markdown(f"### Aperçu temps réel — **{active_title}**")
+
+            card_size_pct = st.slider(
+                "Taille de base des cartes (% largeur terrain) :",
+                min_value=5.0,
+                max_value=26.0,
+                value=float(max(5.0, min(26.0, base_sz_def))),
+                step=0.25,
+                key=f"calib_base_size_{selected_key}",
+            )
+
+            with st.expander("✨ Assistant Effet 3D / Perspective rapide", expanded=False):
+                persp_intensity = st.slider(
+                    "Intensité perspective 3D :",
+                    min_value=0.0,
+                    max_value=0.6,
+                    value=0.25,
+                    step=0.02,
+                    key=f"persp_intensity_{selected_key}",
+                )
+                if st.button("🎯 Appliquer l'échelle 3D selon la position Y", key=f"btn_apply_3d_{selected_key}"):
+                    for slot_id in pos_dict:
+                        y_norm = max(0.0, min(1.0, pos_dict[slot_id]["y"] / 100.0))
+                        pos_dict[slot_id]["scale"] = round(0.85 + (y_norm - 0.5) * 2.0 * persp_intensity, 2)
+                    save_field_position(selected_key, card_size_pct, pos_dict)
+                    st.rerun()
+
+            slot_label_map = {s[0]: s[1] for s in DEFAULT_SLOTS}
+            s_c1, s_c2, s_c3, s_c4 = st.columns([2, 1, 1, 1])
+            with s_c1:
+                active_slot = st.selectbox(
+                    "Poste à ajuster :",
+                    options=[s[0] for s in DEFAULT_SLOTS],
+                    format_func=lambda sid: slot_label_map[sid],
+                    key=f"calib_active_slot_{selected_key}",
+                )
+            with s_c2:
+                val_x = st.slider(
+                    "Pos X (%)",
+                    min_value=0.0,
+                    max_value=100.0,
+                    value=float(pos_dict[active_slot]["x"]),
+                    step=0.5,
+                    key=f"calib_x_{selected_key}_{active_slot}",
+                )
+            with s_c3:
+                val_y = st.slider(
+                    "Pos Y (%)",
+                    min_value=0.0,
+                    max_value=100.0,
+                    value=float(pos_dict[active_slot]["y"]),
+                    step=0.5,
+                    key=f"calib_y_{selected_key}_{active_slot}",
+                )
+            with s_c4:
+                val_sc = st.slider(
+                    "Échelle 3D",
+                    min_value=0.5,
+                    max_value=1.6,
+                    value=float(pos_dict[active_slot]["scale"]),
+                    step=0.02,
+                    key=f"calib_sc_{selected_key}_{active_slot}",
+                )
+
+            pos_dict[active_slot]["x"] = val_x
+            pos_dict[active_slot]["y"] = val_y
+            pos_dict[active_slot]["scale"] = val_sc
+
+            calib_series = st.session_state.get("match_w_gen", "card")
+            _render_field_composition(
+                field_key=selected_key,
+                cat_map=catalog_map,
+                team1=[],
+                team2=[],
+                card_size_pct=card_size_pct,
+                pos_dict=pos_dict,
+                fonts_catalog=fonts_catalog,
+                selected_font_file=st.session_state["ui_font_file"],
+                card_images_map=card_images_map,
+                photo_cfg=_get_card_photo_placement(calib_series, cards_cfg_df),
+                card_title_px=int(st.session_state["ui_card_font_px"]),
+                active_slot=active_slot,
+                show_grid_for_slot=True,
+                height_px=640,
+                series_label=calib_series,
+            )
+
+            save_c1, save_c2 = st.columns([1, 1])
+            with save_c1:
+                if st.button("💾 Enregistrer les positions", type="primary", key=f"btn_save_fpos_{selected_key}"):
+                    save_field_position(selected_key, card_size_pct, pos_dict)
+                    st.success(f"Positions enregistrées pour « {active_title} ».")
+            with save_c2:
+                if st.button("↩️ Réinitialiser ce terrain", key=f"btn_reset_fpos_{selected_key}"):
+                    delete_field_position(selected_key)
+                    st.info("Positions réinitialisées.")
+                    st.rerun()
+
+    with sub_t2:
+        st.caption("Positionnement photo dans la carte (`Taille (%)`, `Pos_X (%)`, `Pos_Y (%)`) pour chaque génération (`card`, `fc-26`, `fc-27`, `fut-20`..`fut-25`).")
+        if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
+            res = import_generations_config_excel(force_overwrite=True)
+            if res.get("error"):
+                st.error(res["error"])
+            else:
+                st.success(f"Configuration importée ({res.get('imported', 0)} ligne(s)).")
+                st.rerun()
+
+        edited_cards_cfg = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_cfg_editor")
+        if st.button("💾 Sauvegarder config cartes", key="btn_save_cards_cfg"):
+            save_cards_config_df(edited_cards_cfg)
+            st.success("Configuration des cartes enregistrée.")
+            st.rerun()
+
+    with sub_t3:
+        st.caption(f"Par défaut : `{DEFAULT_FONT_FILENAME}`. Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
+        f_cols = st.columns(2)
+        with f_cols[0]:
+            _render_local_font_selectbox(widget_key="calib_w_font", label="Police du dossier /fonts :")
+        with f_cols[1]:
+            new_card_px = st.slider(
+                "Taille texte cartes (px) :",
+                min_value=9,
+                max_value=18,
+                value=int(st.session_state.get("ui_card_font_px", 12)),
+                step=1,
+                key="sld_card_font_px",
+            )
+
+        if st.button("✨ Appliquer le style des cartes", type="primary", key="btn_apply_font_style"):
+            st.session_state["ui_card_font_px"] = new_card_px
+            st.success("Style des cartes appliqué.")
+            st.rerun()
+
+# ==============================================================================
+# ONGLET 6 : HISTORIQUE & RÉGÉNÉRATION
+# ==============================================================================
+with tab_history:
+    st.subheader("📜 Historique des Matchs & Régénération")
+    hist_df = load_history_df()
+    if hist_df.empty:
+        st.info("Aucun match enregistré pour le moment.")
+    else:
+        display_cols = [c for c in ["Match_ID", "Date", "T1_Joueurs", "T2_Joueurs", "T1_Att", "T1_Def", "T2_Att", "T2_Def"] if c in hist_df.columns]
+        st.dataframe(hist_df[display_cols], width="stretch", hide_index=True)
+
+        st.divider()
+        st.markdown("### 🔄 Sélection d'un match à régénérer")
+
+        match_labels = []
+        for idx, r in hist_df.iterrows():
+            mid = str(r.get("Match_ID") or f"Match_{idx}")
+            dt_s = str(r.get("Date") or "")
+            t1_s = str(r.get("T1_Joueurs") or "")
+            t2_s = str(r.get("T2_Joueurs") or "")
+            match_labels.append((idx, f"{mid} ({dt_s}) — {t1_s} vs {t2_s}"))
+
+        sel_hist_idx = st.selectbox(
+            "1. Choisir un match dans l'historique :",
+            options=[item[0] for item in match_labels],
+            format_func=lambda i: dict(match_labels)[i],
+            key="hist_regen_select",
+        )
+
+        h_selected_row = hist_df.iloc[sel_hist_idx]
+        cand_t1 = _normalize_history_team_list(h_selected_row.get("Team1_JSON", ""), h_selected_row.get("T1_Joueurs", ""), players_df)
+        cand_t2 = _normalize_history_team_list(h_selected_row.get("Team2_JSON", ""), h_selected_row.get("T2_Joueurs", ""), players_df)
+        cand_all_players = cand_t1 + cand_t2
+
+        h_series = _render_card_selector_after_selection(
+            prefix="hist",
+            series_choices=series_choices,
+        )
+        hist_photo_cfg = _get_card_photo_placement(h_series, cards_cfg_df)
+
+        hc_f, hc_p = st.columns([1.5, 1.5])
+        with hc_f:
+            regen_field = st.selectbox(
+                "🏟️ Terrain :",
+                options=all_field_keys if all_field_keys else [""],
+                format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
+                key="hist_regen_field",
+            )
+        with hc_p:
+            _render_local_font_selectbox(widget_key="hist_w_font", label="🔤 Police (/fonts) :")
+
+        st.markdown("#### 👀 Aperçu des cartes avant régénération du match")
+        _render_players_card_preview(
+            players_list=cand_all_players,
+            series_label=h_series,
+            card_images_map=card_images_map,
+            photo_cfg=hist_photo_cfg,
+            font_px=int(st.session_state["ui_card_font_px"]),
+            cols_per_row=5,
+        )
+
+        def _cb_regen_history_here(m_idx: int, f_key: str, u_series: str):
+            st.session_state["hist_active_preview_idx"] = m_idx
+            st.session_state["hist_active_field"] = f_key
+            st.session_state["hist_rendered_series"] = u_series
+            st.session_state["hist_show_rendered_field"] = True
+
+        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_series: str):
+            merged_names = {p["Nom"] for p in all_p if p["Nom"] in valid_names}
+            for pname in valid_names:
+                st.session_state[f"pchk_{pname}"] = pname in merged_names
+            st.session_state["team1_comp"] = t1_list
+            st.session_state["team2_comp"] = t2_list
+            st.session_state["match_w_gen"] = u_series
+            st.session_state["hist_loaded_notice"] = True
+
+        r_cols = st.columns([1.4, 1.5, 2.1])
+        with r_cols[0]:
+            st.button(
+                "🔄 Régénérer ce match",
+                type="primary",
+                key="btn_hist_regen_apply",
+                on_click=_cb_regen_history_here,
+                args=(sel_hist_idx, regen_field, h_series),
+            )
+
+        with r_cols[1]:
+            st.button(
+                "📤 Charger dans Composition & Match",
+                key="btn_hist_to_match",
+                on_click=_cb_send_history_to_match,
+                args=(cand_t1, cand_t2, cand_all_players, player_names, h_series),
+            )
+
+        if st.session_state.pop("hist_loaded_notice", False):
+            st.success("Match et série chargés dans Composition & Match.")
+
+        if st.session_state.get("hist_show_rendered_field"):
+            active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
+            active_h_field = st.session_state.get("hist_active_field", regen_field)
+            h_row = hist_df.iloc[active_h_idx]
+            ht1 = _normalize_history_team_list(h_row.get("Team1_JSON", ""), h_row.get("T1_Joueurs", ""), players_df)
+            ht2 = _normalize_history_team_list(h_row.get("Team2_JSON", ""), h_row.get("T2_Joueurs", ""), players_df)
+
+            if active_h_field:
+                fp_h = fp_df[fp_df["field_name"] == active_h_field]
+                h_size = float(fp_h["card_size_pct"].iloc[0]) if not fp_h.empty else 13.5
+                h_pos = {}
+                if not fp_h.empty:
+                    try:
+                        h_pos = json.loads(fp_h["pos_json"].iloc[0] or "{}")
+                    except Exception:
+                        h_pos = {}
+                active_h_series = st.session_state.get("hist_rendered_series", h_series)
+                _render_field_composition(
+                    field_key=active_h_field,
+                    cat_map=catalog_map,
+                    team1=ht1,
+                    team2=ht2,
+                    card_size_pct=h_size,
+                    pos_dict=h_pos,
+                    fonts_catalog=fonts_catalog,
+                    selected_font_file=st.session_state["ui_font_file"],
+                    card_images_map=card_images_map,
+                    photo_cfg=_get_card_photo_placement(active_h_series, cards_cfg_df),
+                    card_title_px=int(st.session_state["ui_card_font_px"]),
+                    height_px=640,
+                    series_label=active_h_series,
+                )
