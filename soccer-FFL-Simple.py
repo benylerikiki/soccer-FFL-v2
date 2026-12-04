@@ -57,6 +57,54 @@ if os.path.exists(DEFAULT_FONT_PATH):
 
 init_database()
 
+FIELD_THEMES = {
+    "🌿 Pelouse Tondue (Pro)": {
+        "bg": "#1b5e38",
+        "stripe_light": "#227344",
+        "stripe_dark": "#185432",
+        "line_color": "#ffffff",
+        "line_alpha": 0.92,
+        "glow": False,
+        "vignette": True,
+    },
+    "🏟️ Stade de Nuit (Projecteurs)": {
+        "bg": "#0f3825",
+        "stripe_light": "#154931",
+        "stripe_dark": "#0c2e1e",
+        "line_color": "#f4fbf7",
+        "line_alpha": 0.95,
+        "glow": True,
+        "vignette": True,
+    },
+    "🏙️ Futsal / Bitume Urbain": {
+        "bg": "#1e242b",
+        "stripe_light": "#252d36",
+        "stripe_dark": "#1a2026",
+        "line_color": "#38bdf8",
+        "line_alpha": 0.9,
+        "glow": True,
+        "vignette": False,
+    },
+    "🔥 Rouge & Carbone (FFL Dark)": {
+        "bg": "#1a1417",
+        "stripe_light": "#24191e",
+        "stripe_dark": "#140f12",
+        "line_color": "#f8fafc",
+        "line_alpha": 0.9,
+        "glow": False,
+        "vignette": True,
+    },
+    "🌅 Coucher de Soleil / Synthé": {
+        "bg": "#163a4a",
+        "stripe_light": "#1c495d",
+        "stripe_dark": "#112e3b",
+        "line_color": "#fde68a",
+        "line_alpha": 0.9,
+        "glow": False,
+        "vignette": True,
+    },
+}
+
 
 def clamp_attr(val: int) -> int:
     return max(1, min(10, int(val)))
@@ -316,6 +364,9 @@ if 'match_jokers_list' not in st.session_state:
 
 if 'match_modifiers' not in st.session_state:
     st.session_state.match_modifiers = {}
+
+if 'field_theme' not in st.session_state:
+    st.session_state['field_theme'] = "🌿 Pelouse Tondue (Pro)"
 
 if 'active_font_path' not in st.session_state:
     default_in_folder = os.path.join(FONTS_DIR, DEFAULT_FONT_PATH)
@@ -587,21 +638,65 @@ def create_player_card(card_path, player_name, is_custom_fut=False, override_fon
     return card_img
 
 
-def draw_combined_field(t1, t2, override_cards=None):
+def draw_combined_field(t1, t2, override_cards=None, field_theme_name=None):
+    theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
+    theme = FIELD_THEMES.get(theme_key, FIELD_THEMES["🌿 Pelouse Tondue (Pro)"])
+
+    bg_color = theme["bg"]
+    line_color = theme["line_color"]
+    line_alpha = theme["line_alpha"]
+
     fig, ax = plt.subplots(figsize=(10, 6.5))
-    fig.patch.set_facecolor('#226343')
-    ax.set_facecolor('#226343')
+    fig.patch.set_facecolor(bg_color)
+    ax.set_facecolor(bg_color)
 
-    ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color='white', linewidth=2.0)
-    ax.plot([50, 50], [0, 60], color='white', linewidth=2.0)
-    center_circle = patches.Circle((50, 30), 9, edgecolor='white', facecolor='none', linewidth=1.5)
+    nb_stripes = 10
+    stripe_w = 100.0 / nb_stripes
+    for s_idx in range(nb_stripes):
+        s_col = theme["stripe_light"] if s_idx % 2 == 0 else theme["stripe_dark"]
+        ax.add_patch(
+            patches.Rectangle(
+                (s_idx * stripe_w, 0),
+                stripe_w,
+                60,
+                facecolor=s_col,
+                edgecolor="none",
+                alpha=0.85,
+                zorder=0,
+            )
+        )
+
+    if theme.get("vignette"):
+        ax.add_patch(
+            patches.Rectangle(
+                (-6, -4),
+                112,
+                72,
+                facecolor="#000000",
+                edgecolor="none",
+                alpha=0.14,
+                zorder=1,
+            )
+        )
+
+    if theme.get("glow"):
+        for lw_mult, a_mult in [(4.2, 0.14), (2.2, 0.28)]:
+            ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color=line_color, linewidth=2.0 * lw_mult, alpha=a_mult, zorder=1.5)
+            ax.plot([50, 50], [0, 60], color=line_color, linewidth=2.0 * lw_mult, alpha=a_mult, zorder=1.5)
+            ax.add_patch(patches.Circle((50, 30), 9, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
+            ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
+            ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.5 * lw_mult, alpha=a_mult, zorder=1.5))
+
+    ax.plot([0, 100, 100, 0, 0], [0, 0, 60, 60, 0], color=line_color, linewidth=2.2, alpha=line_alpha, zorder=2)
+    ax.plot([50, 50], [0, 60], color=line_color, linewidth=2.2, alpha=line_alpha, zorder=2)
+    center_circle = patches.Circle((50, 30), 9, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2)
     ax.add_patch(center_circle)
-    ax.scatter(50, 30, color='white', s=15, zorder=2)
+    ax.scatter(50, 30, color=line_color, s=22, alpha=line_alpha, zorder=2)
 
-    ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor='white', facecolor='none', linewidth=1.5))
-    ax.scatter(9, 30, color='white', s=15, zorder=2)
-    ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor='white', facecolor='none', linewidth=1.5))
-    ax.scatter(91, 30, color='white', s=15, zorder=2)
+    ax.add_patch(patches.Rectangle((0, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2))
+    ax.scatter(9, 30, color=line_color, s=18, alpha=line_alpha, zorder=2)
+    ax.add_patch(patches.Rectangle((88, 15), 12, 30, edgecolor=line_color, facecolor="none", linewidth=1.8, alpha=line_alpha, zorder=2))
+    ax.scatter(91, 30, color=line_color, s=18, alpha=line_alpha, zorder=2)
 
     card_width = 13.5
     card_height = 18.0
@@ -659,8 +754,8 @@ def draw_combined_field(t1, t2, override_cards=None):
         if card_img:
             ax.imshow(card_img, extent=[x - card_width/2, x + card_width/2, y - card_height/2, y + card_height/2], zorder=3)
 
-    ax.text(25, 64, "ÉQUIPE 1", color='white', fontsize=16, weight='bold', ha='center', va='center')
-    ax.text(75, 64, "ÉQUIPE 2", color='white', fontsize=16, weight='bold', ha='center', va='center')
+    ax.text(25, 64, "ÉQUIPE 1", color=line_color, fontsize=16, weight='bold', ha='center', va='center')
+    ax.text(75, 64, "ÉQUIPE 2", color=line_color, fontsize=16, weight='bold', ha='center', va='center')
 
     ax.set_xlim(-6, 106)
     ax.set_ylim(-4, 68)
@@ -670,13 +765,15 @@ def draw_combined_field(t1, t2, override_cards=None):
 
 
 @st.dialog("Compositions du Match", width="large")
-def show_teams_popup(t1, t2, override_cards=None):
-    st.write("Match équilibré généré avec succès ! 📸")
-    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards)
+def show_teams_popup(t1, t2, override_cards=None, field_theme_name=None):
+    chosen_theme_key = field_theme_name or st.session_state.get("field_theme", "🌿 Pelouse Tondue (Pro)")
+    st.write(f"Match équilibré généré avec succès ! 📸 — *{chosen_theme_key}*")
+    fig_combined = draw_combined_field(t1, t2, override_cards=override_cards, field_theme_name=chosen_theme_key)
     st.pyplot(fig_combined, use_container_width=True)
 
     buf = io.BytesIO()
-    fig_combined.savefig(buf, format="png", bbox_inches='tight', dpi=250, facecolor='#226343')
+    png_bg = FIELD_THEMES.get(chosen_theme_key, FIELD_THEMES["🌿 Pelouse Tondue (Pro)"])["bg"]
+    fig_combined.savefig(buf, format="png", bbox_inches='tight', dpi=250, facecolor=png_bg)
     buf.seek(0)
 
     st.download_button(label="📸 Télécharger l'image (PNG)", data=buf, file_name="Compositions_FFL.png", mime="image/png", use_container_width=True)
@@ -764,7 +861,13 @@ with col_home:
 if st.session_state.get("open_teams_popup", False):
     st.session_state.open_teams_popup = False
     override = st.session_state.get('active_override_cards', None)
-    show_teams_popup(st.session_state.last_team1, st.session_state.last_team2, override_cards=override)
+    active_theme = st.session_state.get('active_field_theme', st.session_state.get('field_theme', None))
+    show_teams_popup(
+        st.session_state.last_team1,
+        st.session_state.last_team2,
+        override_cards=override,
+        field_theme_name=active_theme,
+    )
 
 tab1, tab_hist, tab_font, tab_calib, tab_gallery, tab2 = st.tabs([
     "⚖️ Équilibrage du Jour",
@@ -1069,10 +1172,10 @@ with tab1:
         j2 = st.selectbox("... d'avec :", options=["Aucun"] + sorted(remaining_options), key="sep_j2_tab1") if j1 != "Aucune restriction" else "Aucun"
 
     # ==========================================
-    # 5. CARTES POUR CE MATCH
+    # 5. CARTES & TERRAIN POUR CE MATCH
     # ==========================================
     st.write("---")
-    st.subheader("5. Cartes pour ce Match")
+    st.subheader("5. Cartes & Terrain pour ce Match")
     main_use_default_cards = st.checkbox("Utiliser les cartes globales configurées", value=True, key="main_use_default_cards_chk")
 
     available_cards_list = get_available_cards_list()
@@ -1166,6 +1269,30 @@ with tab1:
                     if img_c:
                         st.image(img_c, width=140)
 
+    st.markdown("**🏟️ Terrain pour ce Match :**")
+    theme_names_list = list(FIELD_THEMES.keys())
+    global_theme_name = st.session_state.get("field_theme", theme_names_list[0])
+    use_global_theme = st.checkbox(
+        f"Utiliser le thème global ({global_theme_name})",
+        value=True,
+        key="main_use_global_theme_chk",
+    )
+
+    if use_global_theme:
+        match_field_theme = global_theme_name
+    else:
+        default_match_idx = (
+            theme_names_list.index(st.session_state.get("match_field_theme_sel", global_theme_name))
+            if st.session_state.get("match_field_theme_sel", global_theme_name) in theme_names_list
+            else 0
+        )
+        match_field_theme = st.selectbox(
+            "Thème de terrain pour ce match :",
+            options=theme_names_list,
+            index=default_match_idx,
+            key="match_field_theme_sel",
+        )
+
     st.write("---")
 
     if st.button("⚡ Générer l'Équilibrage Parfait", key="btn_generate_teams_tab1", type="primary"):
@@ -1181,6 +1308,7 @@ with tab1:
                 save_match_to_history(best_team1, best_team2)
                 st.session_state.open_teams_popup = True
                 st.session_state.active_override_cards = main_override_cards if not main_use_default_cards else None
+                st.session_state.active_field_theme = match_field_theme
                 st.rerun()
 
 # ==========================================
@@ -1214,7 +1342,13 @@ with tab_hist:
 # 🎨 TAB POLICE & CARTES
 # ==========================================
 with tab_font:
-    st.header("🎨 Police & Cartes Globales")
+    st.header("🎨 Police, Cartes Globales & Terrain")
+    available_cards = get_available_cards_list()
+    generations = {}
+    for c_path in available_cards:
+        gen = get_card_generation(c_path)
+        generations.setdefault(gen, []).append(c_path)
+
     available_fonts = [f for f in os.listdir(FONTS_DIR) if f.lower().endswith(('.otf', '.ttf'))] if os.path.exists(FONTS_DIR) else []
     if DEFAULT_FONT_PATH not in available_fonts:
         available_fonts.append(DEFAULT_FONT_PATH)
@@ -1238,7 +1372,6 @@ with tab_font:
                 st.rerun()
 
     with col_f2:
-        available_cards = get_available_cards_list()
         card_mode_global = st.radio("Mode d'attribution global :", ["Manuel", "Aléatoire par Génération FUT/FC"], key="card_mode_global_radio")
 
         if card_mode_global == "Manuel":
@@ -1260,6 +1393,28 @@ with tab_font:
                 st.session_state['global_card_joker'] = picked[2]
                 st.success(f"✅ Pack aléatoire de la génération **{selected_gen_global}** appliqué !")
                 st.rerun()
+
+    st.write("---")
+    st.subheader("🏟️ Visuel du Terrain Global")
+    theme_names = list(FIELD_THEMES.keys())
+    current_theme = st.session_state.get("field_theme", theme_names[0])
+    chosen_theme = st.selectbox(
+        "Style de terrain :",
+        options=theme_names,
+        index=theme_names.index(current_theme) if current_theme in theme_names else 0,
+        key="field_theme_selector",
+    )
+    if chosen_theme != current_theme:
+        st.session_state["field_theme"] = chosen_theme
+        st.success(f"✅ Visuel du terrain mis à jour : **{chosen_theme}**")
+        st.rerun()
+
+    if not st.session_state.players_df.empty and len(st.session_state.players_df) >= 10:
+        sample_df = st.session_state.players_df.head(10).copy()
+        sample_df["is_joker"] = False
+        fig_theme_prev = draw_combined_field(sample_df.iloc[:5], sample_df.iloc[5:10], field_theme_name=chosen_theme)
+        st.pyplot(fig_theme_prev, use_container_width=True)
+        plt.close(fig_theme_prev)
 
     st.write("---")
     st.subheader("👁️ Prévisualisation complète & Test des Cartes")
