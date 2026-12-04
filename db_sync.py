@@ -1,3 +1,5 @@
+import base64
+import datetime
 import json
 import os
 import sqlite3
@@ -44,7 +46,6 @@ def push_db_to_github():
     try:
         if "github" not in st.secrets or not os.path.exists(DB_PATH):
             return
-        import base64
         import requests
 
         gh = st.secrets["github"]
@@ -369,6 +370,17 @@ def init_database():
 
     c.execute(
         """
+        CREATE TABLE IF NOT EXISTS fields_catalog (
+            file_key TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            image_b64 TEXT DEFAULT '',
+            updated_at TEXT DEFAULT ''
+        )
+        """
+    )
+
+    c.execute(
+        """
         CREATE TABLE IF NOT EXISTS history (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             Match_ID TEXT,
@@ -403,6 +415,80 @@ def init_database():
         return
 
     conn.close()
+
+
+# --- CATALOGUE & RENOMMAGE DES TERRAINS ---
+def load_fields_catalog_df() -> pd.DataFrame:
+    conn = _get_conn()
+    df = pd.read_sql_query(
+        "SELECT file_key, display_name, image_b64, updated_at FROM fields_catalog ORDER BY display_name ASC",
+        conn,
+    )
+    conn.close()
+    if df.empty:
+        return pd.DataFrame(columns=["file_key", "display_name", "image_b64", "updated_at"])
+    for col in ["file_key", "display_name", "image_b64", "updated_at"]:
+        df[col] = df[col].fillna("").astype(str)
+    return df
+
+
+def upsert_field_catalog_item(file_key: str, display_name: str = None, image_bytes: bytes = None):
+    """Ajoute ou met à jour un terrain en BDD (nom d'affichage et/ou image PNG/JPG encodée)."""
+    key = str(file_key).strip()
+    if not key:
+        return
+    clean_name = (str(display_name).strip() if display_name and str(display_name).strip() else os.path.splitext(key)[0])
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    b64_str = base64.b64encode(image_bytes).decode("utf-8") if image_bytes else None
+
+    conn = _get_conn()
+    c = conn.cursor()
+    c.execute("SELECT image_b64 FROM fields_catalog WHERE file_key = ?", (key,))
+    existing = c.fetchone()
+
+    if existing is None:
+        c.execute(
+            """
+            INSERT INTO fields_catalog (file_key, display_name, image_b64, updated_at)
+            VALUES (?, ?, ?, ?)
+            """,
+            (key, clean_name, b64_str or "", now_str),
+        )
+    else:
+        final_b64 = b64_str if b64_str is not None else (existing[0] or "")
+        c.execute(
+            """
+            UPDATE fields_catalog
+            SET display_name = ?, image_b64 = ?, updated_at = ?
+            WHERE file_key = ?
+            """,
+            (clean_name, final_b64, now_str, key),
+        )
+    conn.commit()
+    conn.close()
+    push_db_to_github()
+
+
+def rename_field_display_name(file_key: str, new_display_name: str):
+    """Renomme uniquement le libellé affiché d'un terrain sans casser ses positions enregistrées."""
+    key = str(file_key).strip()
+    name = str(new_display_name).strip()
+    if not key or not name:
+        return
+    upsert_field_catalog_item(file_key=key, display_name=name, image_bytes=None)
+
+
+def delete_field_catalog_item(file_key: str):
+    key = str(file_key).strip()
+    if not key:
+        return
+    conn = _get_conn()
+    c = conn.cursor()
+    c.execute("DELETE FROM fields_catalog WHERE file_key = ?", (key,))
+    c.execute("DELETE FROM field_positions WHERE field_name = ?", (key,))
+    conn.commit()
+    conn.close()
+    push_db_to_github()
 
 
 # --- JOUEURS ---
