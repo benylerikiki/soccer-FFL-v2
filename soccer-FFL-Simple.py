@@ -2,6 +2,7 @@ import datetime
 import json
 import os
 import random
+import re
 import pandas as pd
 import streamlit as st
 
@@ -35,6 +36,7 @@ from db_sync import (
 )
 
 FIELDS_DIR = "terrains"
+PHOTOS_DIRS = ["photos", "images", "joueurs", "."]
 os.makedirs(FIELDS_DIR, exist_ok=True)
 
 DEFAULT_SLOTS = [
@@ -50,6 +52,14 @@ DEFAULT_SLOTS = [
     ("T2_5", "Équipe 2 — Poste 5", 58.0, 26.0, 1.0),
 ]
 
+FONT_OPTIONS = {
+    "Système (Défaut)": "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+    "Inter (Moderne)": "'Inter', system-ui, sans-serif",
+    "Montserrat (Sportif)": "'Montserrat', system-ui, sans-serif",
+    "Oswald (Impact / Stade)": "'Oswald', system-ui, sans-serif",
+    "Roboto Mono (Stats / Technique)": "'Roboto Mono', monospace",
+}
+
 st.set_page_config(
     page_title="Soccer FFL Kompo",
     page_icon="⚽",
@@ -58,6 +68,96 @@ st.set_page_config(
 
 # Toujours initialiser la BDD en premier avant toute requête
 init_database()
+
+
+def _has_player_photo(photo_val: str) -> bool:
+    p = str(photo_val or "").strip()
+    if not p or p.lower() == "nan":
+        return False
+    if p.startswith("data:image") or p.startswith("http://") or p.startswith("https://"):
+        return True
+    for d in PHOTOS_DIRS:
+        candidate = os.path.join(d, p) if d != "." else p
+        if os.path.isfile(candidate):
+            return True
+    # Si le nom de fichier photo est renseigné dans la colonne Photo, on le signale aussi
+    return bool(os.path.splitext(p)[1])
+
+
+def _normalize_token(txt: str) -> str:
+    s = str(txt or "").lower().strip()
+    replacements = {
+        "é": "e", "è": "e", "ê": "e", "ë": "e",
+        "à": "a", "â": "a", "ä": "a",
+        "î": "i", "ï": "i",
+        "ô": "o", "ö": "o",
+        "ù": "u", "û": "u", "ü": "u",
+        "ç": "c",
+    }
+    for k, v in replacements.items():
+        s = s.replace(k, v)
+    return re.sub(r"[^a-z0-9\s]", " ", s)
+
+
+def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
+    """
+    Analyse un texte WhatsApp et retourne :
+    (joueurs_detectes, jokers_detectes, lignes_non_reconnues)
+    """
+    if not raw_text or not raw_text.strip() or players_df.empty:
+        return [], [], []
+
+    aliases: list[tuple[str, str]] = []
+    for _, r in players_df.iterrows():
+        pname = str(r.get("Nom du Joueur", "")).strip()
+        if not pname:
+            continue
+        aliases.append((_normalize_token(pname), pname))
+        surnoms = str(r.get("Surnoms", "") or "")
+        for s in re.split(r"[,;/|\n]+", surnoms):
+            s_clean = _normalize_token(s)
+            if len(s_clean) >= 2:
+                aliases.append((s_clean, pname))
+
+    # Tri par longueur décroissante pour matcher les noms composés avant les prénoms courts
+    aliases.sort(key=lambda item: len(item[0]), reverse=True)
+
+    detected_players: list[str] = []
+    detected_jokers: list[str] = []
+    unmatched_lines: list[str] = []
+
+    absent_markers = ("absent", "pas la", "pas là", "bless", "forfait", "out", "non dispo", "je peux pas")
+
+    for line in raw_text.splitlines():
+        line_str = line.strip()
+        if not line_str:
+            continue
+        norm_line = f" {_normalize_token(line_str)} "
+
+        # Ignore les lignes explicitement marquées absentes
+        if any(m in norm_line for m in absent_markers):
+            continue
+
+        line_matched = False
+
+        # Détection éventuelle d'un joker sur la ligne
+        joker_match = re.search(r"\bjoker\s+([a-zà-ÿ0-9_-]+)", line_str, flags=re.IGNORECASE)
+        if joker_match:
+            j_name = f"Joker {joker_match.group(1).strip().title()}"
+            if j_name not in detected_jokers:
+                detected_jokers.append(j_name)
+            line_matched = True
+
+        for alias_norm, pname in aliases:
+            if re.search(rf"(?<!\w){re.escape(alias_norm)}(?!\w)", norm_line):
+                if pname not in detected_players:
+                    detected_players.append(pname)
+                line_matched = True
+
+        if not line_matched and len(re.sub(r"[^a-zA-ZÀ-ÿ]", "", line_str)) >= 2:
+            unmatched_lines.append(line_str)
+
+    return detected_players, detected_jokers, unmatched_lines
 
 
 def _sync_local_fields_and_load_catalog():
@@ -128,6 +228,17 @@ def _balance_teams(pool: list[dict], tries: int = 400) -> tuple[list[dict], list
     return best_t1, best_t2
 
 
+def _apply_visual_theme(font_family: str, card_title_px: int, card_radius_px: int, card_bg_alpha: float):
+    css_block = (
+        "<style>"
+        "@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=Montserrat:wght@500;700;800&family=Oswald:wght@500;700&family=Roboto+Mono:wght@500;700&display=swap');"
+        f"html, body, [class*='stApp'], .stMarkdown, .stButton button, .stSelectbox, .stMultiSelect, .stTextInput, .stTextArea {{ font-family: {font_family} !important; }}"
+        f".ffl-card-box {{ border-radius: {card_radius_px}px !important; background: rgba(15, 23, 42, {card_bg_alpha}) !important; font-size: {card_title_px}px !important; }}"
+        "</style>"
+    )
+    st.markdown(css_block, unsafe_allow_html=True)
+
+
 def _render_field_composition(
     field_key: str,
     cat_map: dict,
@@ -139,6 +250,8 @@ def _render_field_composition(
     show_grid_for_slot: bool = False,
     min_height_px: int = 580,
     max_width_px: int = 1280,
+    generation_label: str = "",
+    special_card_label: str = "",
 ):
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
@@ -180,23 +293,37 @@ def _render_field_composition(
         shadow_css = "0 0 16px rgba(0,240,255,0.75)" if is_active else "0 6px 14px rgba(0,0,0,0.45)"
 
         note_val = p_data.get("Note", "")
-        note_badge = (
-            "<span style='font-size:10px;padding:1px 6px;border-radius:999px;"
-            f"background:rgba(255,255,255,0.14);margin-top:3px;'>GEN {note_val}</span>"
-            if note_val != ""
+        tag_bits = []
+        if note_val != "":
+            tag_bits.append(f"GEN {note_val}")
+        if generation_label and generation_label != "Aucune":
+            tag_bits.append(generation_label)
+        if special_card_label and special_card_label != "Standard":
+            tag_bits.append(special_card_label)
+
+        badge_html = (
+            "<span style='font-size:9px;padding:1px 6px;border-radius:999px;"
+            f"background:rgba(255,255,255,0.14);margin-top:3px;'>{' • '.join(tag_bits)}</span>"
+            if tag_bits
+            else ""
+        )
+
+        photo_badge = (
+            "<span style='font-size:10px;opacity:0.9;margin-bottom:2px;'>📷</span>"
+            if p_data.get("HasPhoto")
             else ""
         )
 
         card_html = (
-            "<div style='"
+            f"<div class='ffl-card-box' style='"
             f"position:absolute;left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;"
-            f"transform:translate(-50%,-50%);border:2px solid {border_col};border-radius:10px;"
-            f"background:rgba(15,23,42,0.82);color:#ffffff;display:flex;flex-direction:column;"
-            f"align-items:center;justify-content:center;text-align:center;padding:4px;"
-            f"font-size:11px;font-weight:700;box-shadow:{shadow_css};z-index:{z_idx};pointer-events:none;"
-            "'>"
+            f"transform:translate(-50%,-50%);border:2px solid {border_col};"
+            "color:#ffffff;display:flex;flex-direction:column;"
+            "align-items:center;justify-content:center;text-align:center;padding:4px;"
+            f"font-weight:700;box-shadow:{shadow_css};z-index:{z_idx};pointer-events:none;'>"
+            f"{photo_badge}"
             f"<span style='line-height:1.15;word-break:break-word;'>{p_data['Nom']}</span>"
-            f"{note_badge}"
+            f"{badge_html}"
             f"<span style='font-size:9px;opacity:0.75;margin-top:2px;'>{scale:.2f}x</span>"
             "</div>"
         )
@@ -234,12 +361,33 @@ def _render_field_composition(
 
 st.title("⚽ Soccer FFL Kompo")
 
+# États de style / carte / génération dans session_state
+if "ui_font_choice" not in st.session_state:
+    st.session_state["ui_font_choice"] = "Système (Défaut)"
+if "ui_card_font_px" not in st.session_state:
+    st.session_state["ui_card_font_px"] = 11
+if "ui_card_radius_px" not in st.session_state:
+    st.session_state["ui_card_radius_px"] = 10
+if "ui_card_alpha" not in st.session_state:
+    st.session_state["ui_card_alpha"] = 0.82
+if "ui_generation" not in st.session_state:
+    st.session_state["ui_generation"] = "Aucune"
+if "ui_special_card" not in st.session_state:
+    st.session_state["ui_special_card"] = "Standard"
+
+_apply_visual_theme(
+    font_family=FONT_OPTIONS.get(st.session_state["ui_font_choice"], FONT_OPTIONS["Système (Défaut)"]),
+    card_title_px=int(st.session_state["ui_card_font_px"]),
+    card_radius_px=int(st.session_state["ui_card_radius_px"]),
+    card_bg_alpha=float(st.session_state["ui_card_alpha"]),
+)
+
 tab_match, tab_players, tab_jokers, tab_states, tab_calib, tab_history = st.tabs([
     "🏟️ Composition & Match",
     "👥 Joueurs",
     "🃏 Jokers",
     "🩺 États & Blessures",
-    "📐 Calibrage & Terrains",
+    "📐 Calibrage, Cartes & Police",
     "📜 Historique",
 ])
 
@@ -248,22 +396,125 @@ players_df = load_players_df()
 jokers_df = load_jokers_df()
 states_df = load_injuries_states_df()
 fp_df = load_field_positions_df()
+gen_cfg_df = load_generations_config_df()
+cards_cfg_df = load_cards_config_df()
+
+player_names = players_df["Nom du Joueur"].tolist() if not players_df.empty else []
+photo_lookup = {}
+if not players_df.empty:
+    for _, r in players_df.iterrows():
+        photo_lookup[str(r["Nom du Joueur"])] = _has_player_photo(r.get("Photo", ""))
+
+if "present_players_ms" not in st.session_state:
+    st.session_state["present_players_ms"] = player_names[: min(10, len(player_names))]
+else:
+    st.session_state["present_players_ms"] = [
+        p for p in st.session_state["present_players_ms"] if p in player_names
+    ]
 
 # ==============================================================================
 # ONGLET 1 : COMPOSITION & MATCH
 # ==============================================================================
 with tab_match:
-    player_names = players_df["Nom du Joueur"].tolist() if not players_df.empty else []
-    if "present_players_ms" not in st.session_state:
-        st.session_state["present_players_ms"] = player_names[: min(10, len(player_names))]
-    else:
-        st.session_state["present_players_ms"] = [
-            p for p in st.session_state["present_players_ms"] if p in player_names
-        ]
+    # 1. Analyse de convocation WhatsApp
+    with st.expander("💬 Analyse de convocation WhatsApp", expanded=False):
+        wa_text = st.text_area(
+            "Colle ici la convocation ou les réponses WhatsApp :",
+            height=130,
+            placeholder="Ex:\nPrésents:\n- Beny\n- Nico P\n- Saumon\n- Joker Léo",
+            key="wa_convoc_input",
+        )
+        wa_c1, wa_c2, wa_c3 = st.columns([1, 1, 2])
+        with wa_c1:
+            if st.button("🔍 Analyser & Cocher", type="primary", key="btn_parse_wa"):
+                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df)
+                st.session_state["wa_last_players"] = det_p
+                st.session_state["wa_last_jokers"] = det_j
+                st.session_state["wa_last_unmatched"] = unmatched
+                if det_p:
+                    st.session_state["present_players_ms"] = det_p
+                    for pname in player_names:
+                        st.session_state[f"pchk_{pname}"] = pname in det_p
+                st.rerun()
+        with wa_c2:
+            if st.button("➕ Ajouter aux présents", key="btn_add_wa"):
+                det_p, det_j, unmatched = _parse_whatsapp_attendance(wa_text, players_df)
+                st.session_state["wa_last_players"] = det_p
+                st.session_state["wa_last_jokers"] = det_j
+                st.session_state["wa_last_unmatched"] = unmatched
+                merged = list(dict.fromkeys(st.session_state.get("present_players_ms", []) + det_p))
+                st.session_state["present_players_ms"] = merged
+                for pname in merged:
+                    st.session_state[f"pchk_{pname}"] = True
+                st.rerun()
+        with wa_c3:
+            if "wa_last_players" in st.session_state:
+                st.write(f"**Joueurs détectés ({len(st.session_state['wa_last_players'])}) :** {', '.join(st.session_state['wa_last_players']) or 'Aucun'}")
+                if st.session_state.get("wa_last_jokers"):
+                    st.write(f"**Jokers détectés :** {', '.join(st.session_state['wa_last_jokers'])}")
+                if st.session_state.get("wa_last_unmatched"):
+                    st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
 
+    # 2. Liste de tous les joueurs à cliquer avec icône photo si présente
+    with st.expander("⚡ Sélection rapide cliquable de tous les joueurs (avec icône 📷 si photo)", expanded=True):
+        q_c1, q_c2, q_c3 = st.columns([1, 1, 2])
+        with q_c1:
+            if st.button("✅ Tout sélectionner", key="btn_sel_all_players"):
+                st.session_state["present_players_ms"] = player_names[:]
+                for p in player_names:
+                    st.session_state[f"pchk_{p}"] = True
+                st.rerun()
+        with q_c2:
+            if st.button("🧹 Tout décocher", key="btn_clear_all_players"):
+                st.session_state["present_players_ms"] = []
+                for p in player_names:
+                    st.session_state[f"pchk_{p}"] = False
+                st.rerun()
+        with q_c3:
+            search_q = st.text_input("Filtrer un joueur / surnom :", value="", placeholder="Tape un nom...", key="quick_player_filter").strip().lower()
+
+        filtered_players = []
+        if not players_df.empty:
+            for _, r in players_df.iterrows():
+                pname = str(r["Nom du Joueur"])
+                surn = str(r.get("Surnoms", "") or "")
+                if not search_q or search_q in pname.lower() or search_q in surn.lower():
+                    filtered_players.append(pname)
+
+        if not filtered_players:
+            st.info("Aucun joueur trouvé.")
+        else:
+            current_set = set(st.session_state.get("present_players_ms", []))
+            grid_cols = st.columns(5)
+            changed_from_grid = False
+            for idx, pname in enumerate(filtered_players):
+                chk_key = f"pchk_{pname}"
+                if chk_key not in st.session_state:
+                    st.session_state[chk_key] = pname in current_set
+                elif (pname in current_set) != st.session_state[chk_key] and not st.session_state.get("_syncing_ms", False):
+                    st.session_state[chk_key] = pname in current_set
+
+                has_ph = photo_lookup.get(pname, False)
+                lbl = f"{pname} 📷" if has_ph else pname
+                with grid_cols[idx % 5]:
+                    prev_val = st.session_state[chk_key]
+                    new_val = st.checkbox(lbl, key=chk_key)
+                    if new_val != prev_val:
+                        changed_from_grid = True
+                        cur_list = st.session_state.get("present_players_ms", [])
+                        if new_val and pname not in cur_list:
+                            cur_list.append(pname)
+                        elif not new_val and pname in cur_list:
+                            cur_list.remove(pname)
+                        st.session_state["present_players_ms"] = cur_list
+            if changed_from_grid:
+                st.rerun()
+
+    # Multiselect synchronisé
     selected_players = st.multiselect(
-        "Joueurs présents :",
+        "Joueurs présents (liste synchronisée) :",
         options=player_names,
+        format_func=lambda n: f"{n} 📷" if photo_lookup.get(n, False) else n,
         key="present_players_ms",
     )
 
@@ -310,6 +561,7 @@ with tab_match:
             "Gardien": gk,
             "Collectif": col,
             "Note": note,
+            "HasPhoto": _has_player_photo(row.get("Photo", "")),
         })
 
     c_btn1, c_btn2 = st.columns([1, 2])
@@ -340,10 +592,10 @@ with tab_match:
     m1, m2 = st.columns(2)
     with m1:
         st.markdown(f"### 🔵 Équipe 1 — ATT {s1[0]} | DEF {s1[1]} | GK {s1[2]} | COL {s1[3]}")
-        st.write(", ".join([f"{p['Nom']} ({p['Note']})" for p in t1]) or "Aucun joueur")
+        st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''} ({p['Note']})" for p in t1]) or "Aucun joueur")
     with m2:
         st.markdown(f"### 🔴 Équipe 2 — ATT {s2[0]} | DEF {s2[1]} | GK {s2[2]} | COL {s2[3]}")
-        st.write(", ".join([f"{p['Nom']} ({p['Note']})" for p in t2]) or "Aucun joueur")
+        st.write(", ".join([f"{p['Nom']}{' 📷' if p.get('HasPhoto') else ''} ({p['Note']})" for p in t2]) or "Aucun joueur")
 
     if chosen_match_field:
         fp_match = fp_df[fp_df["field_name"] == chosen_match_field]
@@ -363,6 +615,8 @@ with tab_match:
             pos_dict=m_pos,
             min_height_px=560,
             max_width_px=1200,
+            generation_label=st.session_state.get("ui_generation", "Aucune"),
+            special_card_label=st.session_state.get("ui_special_card", "Standard"),
         )
 
     if st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
@@ -385,6 +639,9 @@ with tab_match:
 # ==============================================================================
 with tab_players:
     st.subheader("👥 Base des Joueurs")
+    with_photo_cnt = sum(1 for v in photo_lookup.values() if v)
+    st.caption(f"Total joueurs : {len(players_df)} — Avec photo renseignée (📷) : {with_photo_cnt}")
+
     edited_players = st.data_editor(
         players_df,
         num_rows="dynamic",
@@ -429,15 +686,16 @@ with tab_states:
         st.rerun()
 
 # ==============================================================================
-# ONGLET 5 : CALIBRAGE & TERRAINS
+# ONGLET 5 : CALIBRAGE, CARTES & POLICE
 # ==============================================================================
 with tab_calib:
-    st.subheader("📐 Calibrage Cartes, Générations & Terrains")
+    st.subheader("📐 Calibrage Terrains, Cartes, Générations & Police")
 
-    sub_t1, sub_t2, sub_t3 = st.tabs([
-        "🏟️ Position Cartes & Effet 3D Terrain",
+    sub_t1, sub_t2, sub_t3, sub_t4 = st.tabs([
+        "🏟️ Terrain & Positions 3D",
         "🧬 Générations",
         "🃏 Cartes Spéciales",
+        "🔤 Police & Style Cartes",
     ])
 
     with sub_t1:
@@ -601,6 +859,8 @@ with tab_calib:
                 show_grid_for_slot=True,
                 min_height_px=600,
                 max_width_px=1280,
+                generation_label=st.session_state.get("ui_generation", "Aucune"),
+                special_card_label=st.session_state.get("ui_special_card", "Standard"),
             )
 
             save_c1, save_c2 = st.columns([1, 1])
@@ -615,7 +875,13 @@ with tab_calib:
                     st.rerun()
 
     with sub_t2:
-        gen_df = load_generations_config_df()
+        gen_list = ["Aucune"] + [g for g in gen_cfg_df["Génération"].tolist() if str(g).strip()] if not gen_cfg_df.empty else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24"]
+        cur_gen = st.session_state.get("ui_generation", "Aucune")
+        if cur_gen not in gen_list:
+            gen_list.append(cur_gen)
+        chosen_gen = st.selectbox("Génération active sur les cartes :", options=gen_list, index=gen_list.index(cur_gen), key="sel_active_gen")
+        st.session_state["ui_generation"] = chosen_gen
+
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
             res = import_generations_config_excel(force_overwrite=False)
             if res.get("error"):
@@ -624,17 +890,54 @@ with tab_calib:
                 st.success(f"{res.get('imported', 0)} génération(s) importée(s).")
                 st.rerun()
 
-        edited_gen = st.data_editor(gen_df, num_rows="dynamic", width="stretch", key="gen_editor")
+        edited_gen = st.data_editor(gen_cfg_df, num_rows="dynamic", width="stretch", key="gen_editor")
         if st.button("💾 Sauvegarder générations", key="btn_save_gen"):
             save_generations_config_df(edited_gen)
             st.success("Configuration des générations enregistrée.")
+            st.rerun()
 
     with sub_t3:
-        cards_df = load_cards_config_df()
-        edited_cards = st.data_editor(cards_df, num_rows="dynamic", width="stretch", key="cards_editor")
+        special_opts = ["Standard", "TOTW", "Hero", "Icone", "Spéciale"]
+        if not cards_cfg_df.empty and "Carte" in cards_cfg_df.columns:
+            for c_val in cards_cfg_df["Carte"].tolist():
+                if str(c_val).strip() and str(c_val).strip() not in special_opts:
+                    special_opts.append(str(c_val).strip())
+        cur_sp = st.session_state.get("ui_special_card", "Standard")
+        if cur_sp not in special_opts:
+            special_opts.append(cur_sp)
+        chosen_sp = st.selectbox("Style / Type de carte actif :", options=special_opts, index=special_opts.index(cur_sp), key="sel_active_special_card")
+        st.session_state["ui_special_card"] = chosen_sp
+
+        edited_cards = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_editor")
         if st.button("💾 Sauvegarder cartes spéciales", key="btn_save_cards"):
             save_cards_config_df(edited_cards)
             st.success("Configuration des cartes enregistrée.")
+            st.rerun()
+
+    with sub_t4:
+        st.caption("Personnalise la police de l'interface, la taille du texte dans les cartes et l'arrondi/opacité des cartes.")
+        f_cols = st.columns(2)
+        with f_cols[0]:
+            font_keys = list(FONT_OPTIONS.keys())
+            cur_font = st.session_state.get("ui_font_choice", font_keys[0])
+            idx_font = font_keys.index(cur_font) if cur_font in font_keys else 0
+            new_font = st.selectbox("Police d'écriture :", options=font_keys, index=idx_font, key="sel_ui_font")
+        with f_cols[1]:
+            new_card_px = st.slider("Taille texte cartes (px) :", min_value=9, max_value=18, value=int(st.session_state.get("ui_card_font_px", 11)), step=1, key="sld_card_font_px")
+
+        r_cols = st.columns(2)
+        with r_cols[0]:
+            new_radius = st.slider("Arrondi des cartes (px) :", min_value=0, max_value=24, value=int(st.session_state.get("ui_card_radius_px", 10)), step=1, key="sld_card_radius_px")
+        with r_cols[1]:
+            new_alpha = st.slider("Opacité fond des cartes :", min_value=0.35, max_value=1.0, value=float(st.session_state.get("ui_card_alpha", 0.82)), step=0.05, key="sld_card_alpha")
+
+        if st.button("✨ Appliquer la police & le style", type="primary", key="btn_apply_font_style"):
+            st.session_state["ui_font_choice"] = new_font
+            st.session_state["ui_card_font_px"] = new_card_px
+            st.session_state["ui_card_radius_px"] = new_radius
+            st.session_state["ui_card_alpha"] = new_alpha
+            st.success("Style et police appliqués.")
+            st.rerun()
 
 # ==============================================================================
 # ONGLET 6 : HISTORIQUE
