@@ -66,7 +66,6 @@ st.set_page_config(
     layout="wide",
 )
 
-# Toujours initialiser la BDD en premier avant toute requête
 init_database()
 
 
@@ -80,7 +79,6 @@ def _has_player_photo(photo_val: str) -> bool:
         candidate = os.path.join(d, p) if d != "." else p
         if os.path.isfile(candidate):
             return True
-    # Si le nom de fichier photo est renseigné dans la colonne Photo, on le signale aussi
     return bool(os.path.splitext(p)[1])
 
 
@@ -100,10 +98,6 @@ def _normalize_token(txt: str) -> str:
 
 
 def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple[list[str], list[str], list[str]]:
-    """
-    Analyse un texte WhatsApp et retourne :
-    (joueurs_detectes, jokers_detectes, lignes_non_reconnues)
-    """
     if not raw_text or not raw_text.strip() or players_df.empty:
         return [], [], []
 
@@ -119,7 +113,6 @@ def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple
             if len(s_clean) >= 2:
                 aliases.append((s_clean, pname))
 
-    # Tri par longueur décroissante pour matcher les noms composés avant les prénoms courts
     aliases.sort(key=lambda item: len(item[0]), reverse=True)
 
     detected_players: list[str] = []
@@ -134,13 +127,11 @@ def _parse_whatsapp_attendance(raw_text: str, players_df: pd.DataFrame) -> tuple
             continue
         norm_line = f" {_normalize_token(line_str)} "
 
-        # Ignore les lignes explicitement marquées absentes
         if any(m in norm_line for m in absent_markers):
             continue
 
         line_matched = False
 
-        # Détection éventuelle d'un joker sur la ligne
         joker_match = re.search(r"\bjoker\s+([a-zà-ÿ0-9_-]+)", line_str, flags=re.IGNORECASE)
         if joker_match:
             j_name = f"Joker {joker_match.group(1).strip().title()}"
@@ -206,7 +197,9 @@ def _compute_team_stats(team_players: list[dict]) -> tuple[int, int, int, int]:
 
 
 def _balance_teams(pool: list[dict], tries: int = 400) -> tuple[list[dict], list[dict]]:
-    if len(pool) <= 1:
+    if not pool:
+        return ([], [])
+    if len(pool) == 1:
         return (list(pool), [])
     best_diff = float("inf")
     best_t1, best_t2 = [], []
@@ -261,26 +254,20 @@ def _render_field_composition(
     t2_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T2_")]
 
     assignments = {}
-    for idx, p in enumerate(team1[:5]):
-        assignments[t1_slots[idx]] = (p, "#38bdf8")
-    for idx, p in enumerate(team2[:5]):
-        assignments[t2_slots[idx]] = (p, "#f87171")
+    for idx, slot_id in enumerate(t1_slots):
+        if idx < len(team1):
+            assignments[slot_id] = (team1[idx], "#38bdf8")
+        else:
+            assignments[slot_id] = ({"Nom": f"E1-{idx + 1}", "Note": "", "HasPhoto": False}, "#38bdf8")
 
-    if not assignments:
-        for slot_id, _, _, _, _ in DEFAULT_SLOTS:
-            col = "#38bdf8" if slot_id.startswith("T1_") else "#f87171"
-            assignments[slot_id] = (
-                {
-                    "Nom": slot_id.replace("T1_", "E1-").replace("T2_", "E2-"),
-                    "Note": "",
-                },
-                col,
-            )
+    for idx, slot_id in enumerate(t2_slots):
+        if idx < len(team2):
+            assignments[slot_id] = (team2[idx], "#f87171")
+        else:
+            assignments[slot_id] = ({"Nom": f"E2-{idx + 1}", "Note": "", "HasPhoto": False}, "#f87171")
 
     overlay_parts = []
     for slot_id, _, def_x, def_y, def_scale in DEFAULT_SLOTS:
-        if slot_id not in assignments:
-            continue
         p_data, team_col = assignments[slot_id]
         p_cfg = pos_dict.get(slot_id, {})
         x = float(p_cfg.get("x", def_x))
@@ -361,7 +348,6 @@ def _render_field_composition(
 
 st.title("⚽ Soccer FFL Kompo")
 
-# États de style / carte / génération dans session_state
 if "ui_font_choice" not in st.session_state:
     st.session_state["ui_font_choice"] = "Système (Défaut)"
 if "ui_card_font_px" not in st.session_state:
@@ -405,11 +391,12 @@ if not players_df.empty:
     for _, r in players_df.iterrows():
         photo_lookup[str(r["Nom du Joueur"])] = _has_player_photo(r.get("Photo", ""))
 
-if "present_players_ms" not in st.session_state:
-    st.session_state["present_players_ms"] = player_names[: min(10, len(player_names))]
+# Sélection vide au démarrage (aucun joueur présélectionné de base)
+if "selected_players_list" not in st.session_state:
+    st.session_state["selected_players_list"] = []
 else:
-    st.session_state["present_players_ms"] = [
-        p for p in st.session_state["present_players_ms"] if p in player_names
+    st.session_state["selected_players_list"] = [
+        p for p in st.session_state["selected_players_list"] if p in player_names
     ]
 
 # ==============================================================================
@@ -431,10 +418,9 @@ with tab_match:
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
-                if det_p:
-                    st.session_state["present_players_ms"] = det_p
-                    for pname in player_names:
-                        st.session_state[f"pchk_{pname}"] = pname in det_p
+                st.session_state["selected_players_list"] = det_p
+                for pname in player_names:
+                    st.session_state[f"pchk_{pname}"] = pname in det_p
                 st.rerun()
         with wa_c2:
             if st.button("➕ Ajouter aux présents", key="btn_add_wa"):
@@ -442,8 +428,8 @@ with tab_match:
                 st.session_state["wa_last_players"] = det_p
                 st.session_state["wa_last_jokers"] = det_j
                 st.session_state["wa_last_unmatched"] = unmatched
-                merged = list(dict.fromkeys(st.session_state.get("present_players_ms", []) + det_p))
-                st.session_state["present_players_ms"] = merged
+                merged = list(dict.fromkeys(st.session_state.get("selected_players_list", []) + det_p))
+                st.session_state["selected_players_list"] = merged
                 for pname in merged:
                     st.session_state[f"pchk_{pname}"] = True
                 st.rerun()
@@ -455,23 +441,14 @@ with tab_match:
                 if st.session_state.get("wa_last_unmatched"):
                     st.caption(f"Lignes non reconnues : {' | '.join(st.session_state['wa_last_unmatched'])}")
 
-    # 2. Liste de tous les joueurs à cliquer avec icône photo si présente
-    with st.expander("⚡ Sélection rapide cliquable de tous les joueurs (avec icône 📷 si photo)", expanded=True):
-        q_c1, q_c2, q_c3 = st.columns([1, 1, 2])
-        with q_c1:
-            if st.button("✅ Tout sélectionner", key="btn_sel_all_players"):
-                st.session_state["present_players_ms"] = player_names[:]
-                for p in player_names:
-                    st.session_state[f"pchk_{p}"] = True
-                st.rerun()
-        with q_c2:
-            if st.button("🧹 Tout décocher", key="btn_clear_all_players"):
-                st.session_state["present_players_ms"] = []
-                for p in player_names:
-                    st.session_state[f"pchk_{p}"] = False
-                st.rerun()
-        with q_c3:
-            search_q = st.text_input("Filtrer un joueur / surnom :", value="", placeholder="Tape un nom...", key="quick_player_filter").strip().lower()
+    # 2. Grande liste cliquable de tous les joueurs (sans boutons tout ajouter/déselectionner)
+    with st.expander("📋 Liste des joueurs à cliquer (icône 📷 si photo présente)", expanded=True):
+        search_q = st.text_input(
+            "Filtrer un joueur / surnom :",
+            value="",
+            placeholder="Tape un nom...",
+            key="quick_player_filter",
+        ).strip().lower()
 
         filtered_players = []
         if not players_df.empty:
@@ -484,14 +461,12 @@ with tab_match:
         if not filtered_players:
             st.info("Aucun joueur trouvé.")
         else:
-            current_set = set(st.session_state.get("present_players_ms", []))
+            current_set = set(st.session_state.get("selected_players_list", []))
             grid_cols = st.columns(5)
             changed_from_grid = False
             for idx, pname in enumerate(filtered_players):
                 chk_key = f"pchk_{pname}"
                 if chk_key not in st.session_state:
-                    st.session_state[chk_key] = pname in current_set
-                elif (pname in current_set) != st.session_state[chk_key] and not st.session_state.get("_syncing_ms", False):
                     st.session_state[chk_key] = pname in current_set
 
                 has_ph = photo_lookup.get(pname, False)
@@ -501,22 +476,23 @@ with tab_match:
                     new_val = st.checkbox(lbl, key=chk_key)
                     if new_val != prev_val:
                         changed_from_grid = True
-                        cur_list = st.session_state.get("present_players_ms", [])
+                        cur_list = st.session_state.get("selected_players_list", [])
                         if new_val and pname not in cur_list:
                             cur_list.append(pname)
                         elif not new_val and pname in cur_list:
                             cur_list.remove(pname)
-                        st.session_state["present_players_ms"] = cur_list
+                        st.session_state["selected_players_list"] = cur_list
             if changed_from_grid:
                 st.rerun()
 
-    # Multiselect synchronisé
-    selected_players = st.multiselect(
-        "Joueurs présents (liste synchronisée) :",
-        options=player_names,
-        format_func=lambda n: f"{n} 📷" if photo_lookup.get(n, False) else n,
-        key="present_players_ms",
-    )
+    selected_players = st.session_state.get("selected_players_list", [])
+    if selected_players:
+        st.caption(
+            f"**Sélectionnés ({len(selected_players)}) :** "
+            + ", ".join([f"{n}{' 📷' if photo_lookup.get(n, False) else ''}" for n in selected_players])
+        )
+    else:
+        st.caption("**Sélectionnés (0) :** Aucun joueur sélectionné pour l'instant.")
 
     state_map = {}
     if not states_df.empty:
@@ -531,7 +507,7 @@ with tab_match:
     state_options = ["En forme (0)"] + list(state_map.keys())
     player_states = {}
     if selected_players:
-        with st.expander("🩺 Ajuster l'état / forme des joueurs présents", expanded=False):
+        with st.expander("🩺 Ajuster l'état / forme des joueurs sélectionnés", expanded=False):
             cols_st = st.columns(min(3, len(selected_players)))
             for idx, pname in enumerate(selected_players):
                 with cols_st[idx % len(cols_st)]:
