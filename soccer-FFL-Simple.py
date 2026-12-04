@@ -153,7 +153,6 @@ def _render_field_composition(
     for idx, p in enumerate(team2[:5]):
         assignments[t2_slots[idx]] = (p, "#f87171")
 
-    # Si aucune équipe n'est fournie (ex: mode calibrage), afficher les repères de postes
     if not assignments:
         for slot_id, _, _, _, _ in DEFAULT_SLOTS:
             col = "#38bdf8" if slot_id.startswith("T1_") else "#f87171"
@@ -226,6 +225,25 @@ def _render_field_composition(
                 """
             )
 
+    img_tag = (
+        f"""
+        <img
+            src="{img_src}"
+            alt="{title}"
+            style="
+                width: 100%;
+                height: 100%;
+                object-fit: contain;
+                display: block;
+                user-select: none;
+                pointer-events: none;
+            "
+        />
+        """
+        if img_src
+        else f"<div style='width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.45);font-size:14px;'>Aucun visuel pour « {title} »</div>"
+    )
+
     html = f"""
     <div style="
         position: relative;
@@ -239,18 +257,7 @@ def _render_field_composition(
         background: radial-gradient(circle at center, rgba(255,255,255,0.06), rgba(0,0,0,0.34));
         border: 1px solid rgba(255,255,255,0.16);
     ">
-        <img
-            src="{img_src}"
-            alt="{title}"
-            style="
-                width: 100%;
-                height: 100%;
-                object-fit: contain;
-                display: block;
-                user-select: none;
-                pointer-events: none;
-            "
-        />
+        {img_tag}
         {''.join(overlay_parts)}
     </div>
     """
@@ -279,10 +286,16 @@ fp_df = load_field_positions_df()
 # ==============================================================================
 with tab_match:
     player_names = players_df["Nom du Joueur"].tolist() if not players_df.empty else []
+    if "present_players_ms" not in st.session_state:
+        st.session_state["present_players_ms"] = player_names[: min(10, len(player_names))]
+    else:
+        st.session_state["present_players_ms"] = [
+            p for p in st.session_state["present_players_ms"] if p in player_names
+        ]
+
     selected_players = st.multiselect(
         "Joueurs présents :",
         options=player_names,
-        default=player_names[: min(10, len(player_names))],
         key="present_players_ms",
     )
 
@@ -310,7 +323,6 @@ with tab_match:
                         key=f"pstate_{pname}",
                     )
 
-    # Construction du pool avec modificateurs d'état
     p_lookup = {r["Nom du Joueur"]: r for _, r in players_df.iterrows()} if not players_df.empty else {}
     pool = []
     for pname in selected_players:
@@ -343,7 +355,7 @@ with tab_match:
         chosen_match_field = st.selectbox(
             "Terrain d'affichage :",
             options=all_field_keys if all_field_keys else [""],
-            format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0],
+            format_func=lambda k: catalog_map.get(k, {}).get("display_name") or os.path.splitext(k)[0] if k else "Aucun terrain",
             key="match_field_choice",
         )
 
@@ -449,7 +461,7 @@ with tab_states:
         st.rerun()
 
 # ==============================================================================
-# ONGLET 5 : CALIBRAGE & TERRAINS (UPLOAD BDD + RENOMMAGE + APERÇU GRAND)
+# ONGLET 5 : CALIBRAGE & TERRAINS
 # ==============================================================================
 with tab_calib:
     st.subheader("📐 Calibrage Cartes, Générations & Terrains")
@@ -463,7 +475,6 @@ with tab_calib:
     with sub_t1:
         st.caption("Upload direct en BDD, renommage à chaud sans toucher au nom du fichier, et aperçu grand format.")
 
-        # A. Upload en BDD
         with st.expander("📤 Ajouter un terrain dans la BDD", expanded=False):
             up_c1, up_c2 = st.columns([2, 2])
             with up_c1:
@@ -493,7 +504,6 @@ with tab_calib:
         if not all_field_keys:
             st.info("Aucun terrain disponible. Ajoute un visuel via l'upload ci-dessus ou dans `terrains/`.")
         else:
-            # B. Sélection + Renommage à chaud
             sel_c, ren_c = st.columns([2, 2])
             with sel_c:
                 selected_key = st.selectbox(
@@ -525,7 +535,6 @@ with tab_calib:
                         st.warning(f"« {cur_name} » supprimé de la BDD.")
                         st.rerun()
 
-            # C. Chargement positions existantes
             fp_sub = fp_df[fp_df["field_name"] == selected_key]
             base_sz_def = float(fp_sub["card_size_pct"].iloc[0]) if not fp_sub.empty else 13.5
             saved_map = {}
@@ -556,7 +565,6 @@ with tab_calib:
                 key=f"calib_base_size_{selected_key}",
             )
 
-            # Assistant perspective 3D rapide selon Y
             with st.expander("✨ Assistant Effet 3D / Perspective rapide", expanded=False):
                 persp_intensity = st.slider(
                     "Intensité perspective 3D :",
