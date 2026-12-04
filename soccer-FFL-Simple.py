@@ -177,91 +177,59 @@ def _render_field_composition(
         is_active = active_slot is not None and slot_id == active_slot
         border_col = "#00f0ff" if is_active else team_col
         z_idx = 25 if is_active else 10
+        shadow_css = "0 0 16px rgba(0,240,255,0.75)" if is_active else "0 6px 14px rgba(0,0,0,0.45)"
 
+        note_val = p_data.get("Note", "")
         note_badge = (
-            f"<span style='font-size:10px;padding:1px 6px;border-radius:999px;"
-            f"background:rgba(255,255,255,0.14);margin-top:3px;'>GEN {p_data['Note']}</span>"
-            if p_data.get("Note") != ""
+            "<span style='font-size:10px;padding:1px 6px;border-radius:999px;"
+            f"background:rgba(255,255,255,0.14);margin-top:3px;'>GEN {note_val}</span>"
+            if note_val != ""
             else ""
         )
 
-        overlay_parts.append(
-            f"""
-            <div style="
-                position: absolute;
-                left: {x}%;
-                top: {y}%;
-                width: {w_pct}%;
-                aspect-ratio: 3 / 4;
-                transform: translate(-50%, -50%);
-                border: 2px solid {border_col};
-                border-radius: 10px;
-                background: rgba(15, 23, 42, 0.82);
-                color: #ffffff;
-                display: flex;
-                flex-direction: column;
-                align-items: center;
-                justify-content: center;
-                text-align: center;
-                padding: 4px;
-                font-size: 11px;
-                font-weight: 700;
-                box-shadow: {'0 0 16px rgba(0,240,255,0.75)' if is_active else '0 6px 14px rgba(0,0,0,0.45)'};
-                z-index: {z_idx};
-                pointer-events: none;
-            ">
-                <span style="line-height:1.15;word-break:break-word;">{p_data['Nom']}</span>
-                {note_badge}
-                <span style="font-size:9px;opacity:0.75;margin-top:2px;">{scale:.2f}x</span>
-            </div>
-            """
+        card_html = (
+            "<div style='"
+            f"position:absolute;left:{x}%;top:{y}%;width:{w_pct}%;aspect-ratio:3/4;"
+            f"transform:translate(-50%,-50%);border:2px solid {border_col};border-radius:10px;"
+            f"background:rgba(15,23,42,0.82);color:#ffffff;display:flex;flex-direction:column;"
+            f"align-items:center;justify-content:center;text-align:center;padding:4px;"
+            f"font-size:11px;font-weight:700;box-shadow:{shadow_css};z-index:{z_idx};pointer-events:none;"
+            "'>"
+            f"<span style='line-height:1.15;word-break:break-word;'>{p_data['Nom']}</span>"
+            f"{note_badge}"
+            f"<span style='font-size:9px;opacity:0.75;margin-top:2px;'>{scale:.2f}x</span>"
+            "</div>"
         )
+        overlay_parts.append(card_html)
 
         if is_active and show_grid_for_slot:
             overlay_parts.append(
-                f"""
-                <div style="position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;"></div>
-                <div style="position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;"></div>
-                """
+                f"<div style='position:absolute;left:0;right:0;top:{y}%;height:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;'></div>"
+                f"<div style='position:absolute;top:0;bottom:0;left:{x}%;width:1px;background:rgba(0,240,255,0.5);z-index:15;pointer-events:none;'></div>"
             )
 
-    img_tag = (
-        f"""
-        <img
-            src="{img_src}"
-            alt="{title}"
-            style="
-                width: 100%;
-                height: 100%;
-                object-fit: contain;
-                display: block;
-                user-select: none;
-                pointer-events: none;
-            "
-        />
-        """
-        if img_src
-        else f"<div style='width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:rgba(255,255,255,0.45);font-size:14px;'>Aucun visuel pour « {title} »</div>"
+    if img_src:
+        img_tag = (
+            f"<img src='{img_src}' alt='{title}' "
+            "style='width:100%;height:100%;object-fit:contain;display:block;user-select:none;pointer-events:none;' />"
+        )
+    else:
+        img_tag = (
+            "<div style='width:100%;height:100%;display:flex;align-items:center;justify-content:center;"
+            f"color:rgba(255,255,255,0.45);font-size:14px;'>Aucun visuel pour « {title} »</div>"
+        )
+
+    container_html = (
+        "<div style='"
+        f"position:relative;width:100%;max-width:{max_width_px}px;aspect-ratio:16/10;"
+        f"min-height:{min_height_px}px;margin:0.5rem auto 1rem auto;border-radius:14px;overflow:hidden;"
+        "background:radial-gradient(circle at center,rgba(255,255,255,0.06),rgba(0,0,0,0.34));"
+        "border:1px solid rgba(255,255,255,0.16);'>"
+        f"{img_tag}"
+        f"{''.join(overlay_parts)}"
+        "</div>"
     )
-
-    html = f"""
-    <div style="
-        position: relative;
-        width: 100%;
-        max-width: {max_width_px}px;
-        aspect-ratio: 16 / 10;
-        min-height: {min_height_px}px;
-        margin: 0.5rem auto 1rem auto;
-        border-radius: 14px;
-        overflow: hidden;
-        background: radial-gradient(circle at center, rgba(255,255,255,0.06), rgba(0,0,0,0.34));
-        border: 1px solid rgba(255,255,255,0.16);
-    ">
-        {img_tag}
-        {''.join(overlay_parts)}
-    </div>
-
-    st.markdown(html, unsafe_allow_html=True)
+    st.markdown(container_html, unsafe_allow_html=True)
 
 
 st.title("⚽ Soccer FFL Kompo")
