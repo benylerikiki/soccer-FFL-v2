@@ -35,8 +35,25 @@ def text_to_score(val) -> int:
         return 5
 
 
+def _ensure_fields_catalog_table(conn: sqlite3.Connection):
+    """Garantit que la table `fields_catalog` existe avant toute requête."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS fields_catalog (
+            file_key TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            image_b64 TEXT DEFAULT '',
+            updated_at TEXT DEFAULT ''
+        )
+        """
+    )
+    conn.commit()
+
+
 def _get_conn() -> sqlite3.Connection:
-    return sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(DB_PATH)
+    _ensure_fields_catalog_table(conn)
+    return conn
 
 
 def push_db_to_github():
@@ -389,16 +406,7 @@ def init_database():
         """
     )
 
-    c.execute(
-        """
-        CREATE TABLE IF NOT EXISTS fields_catalog (
-            file_key TEXT PRIMARY KEY,
-            display_name TEXT NOT NULL,
-            image_b64 TEXT DEFAULT '',
-            updated_at TEXT DEFAULT ''
-        )
-        """
-    )
+    _ensure_fields_catalog_table(conn)
 
     c.execute(
         """
@@ -440,14 +448,19 @@ def init_database():
 
 # --- CATALOGUE & RENOMMAGE DES TERRAINS ---
 def load_fields_catalog_df() -> pd.DataFrame:
-    conn = _get_conn()
-    df = pd.read_sql_query(
-        "SELECT file_key, display_name, image_b64, updated_at FROM fields_catalog ORDER BY display_name ASC",
-        conn,
-    )
-    conn.close()
+    empty_df = pd.DataFrame(columns=["file_key", "display_name", "image_b64", "updated_at"])
+    try:
+        conn = _get_conn()
+        df = pd.read_sql_query(
+            "SELECT file_key, display_name, image_b64, updated_at FROM fields_catalog ORDER BY display_name ASC",
+            conn,
+        )
+        conn.close()
+    except Exception:
+        return empty_df
+
     if df.empty:
-        return pd.DataFrame(columns=["file_key", "display_name", "image_b64", "updated_at"])
+        return empty_df
     for col in ["file_key", "display_name", "image_b64", "updated_at"]:
         df[col] = df[col].fillna("").astype(str)
     return df
