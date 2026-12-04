@@ -57,24 +57,14 @@ DEFAULT_SLOTS = [
     ("T2_5", "Équipe 2 — Poste 5", 58.0, 26.0, 1.0),
 ]
 
+ALLOWED_SERIES = ["card", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20"]
+
 CARD_STYLE_PRESETS = {
-    "Standard": {
-        "border": "#38bdf8",
-        "bg": "rgba(15, 23, 42, 0.85)",
-        "accent": "#e2e8f0",
-        "tag_bg": "rgba(255,255,255,0.14)",
-    },
-    "fc-27": {
-        "border": "#22d3ee",
-        "bg": "linear-gradient(155deg, rgba(8,47,73,0.92), rgba(15,23,42,0.92))",
-        "accent": "#67e8f9",
-        "tag_bg": "rgba(34,211,238,0.2)",
-    },
-    "fc-26": {
-        "border": "#34d399",
-        "bg": "linear-gradient(155deg, rgba(6,78,59,0.92), rgba(15,23,42,0.92))",
-        "accent": "#6ee7b7",
-        "tag_bg": "rgba(52,211,153,0.2)",
+    "card": {
+        "border": "#c084fc",
+        "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))",
+        "accent": "#e9d5ff",
+        "tag_bg": "rgba(192,132,252,0.22)",
     },
     "fut-25": {
         "border": "#a78bfa",
@@ -111,30 +101,6 @@ CARD_STYLE_PRESETS = {
         "bg": "linear-gradient(155deg, rgba(30,41,59,0.94), rgba(15,23,42,0.94))",
         "accent": "#f8fafc",
         "tag_bg": "rgba(226,232,240,0.2)",
-    },
-    "card": {
-        "border": "#c084fc",
-        "bg": "linear-gradient(155deg, rgba(59,7,100,0.92), rgba(15,23,42,0.92))",
-        "accent": "#e9d5ff",
-        "tag_bg": "rgba(192,132,252,0.22)",
-    },
-    "TOTW": {
-        "border": "#eab308",
-        "bg": "linear-gradient(160deg, rgba(24,24,27,0.96), rgba(66,32,6,0.94))",
-        "accent": "#fde047",
-        "tag_bg": "rgba(234,179,8,0.25)",
-    },
-    "Hero": {
-        "border": "#fb923c",
-        "bg": "linear-gradient(160deg, rgba(67,20,7,0.94), rgba(15,23,42,0.94))",
-        "accent": "#fdba74",
-        "tag_bg": "rgba(251,146,60,0.25)",
-    },
-    "Icone": {
-        "border": "#f5f5f4",
-        "bg": "linear-gradient(160deg, rgba(41,37,36,0.95), rgba(28,25,23,0.95))",
-        "accent": "#fafaf9",
-        "tag_bg": "rgba(245,245,244,0.22)",
     },
 }
 
@@ -394,37 +360,24 @@ def _balance_teams(pool: list[dict], tries: int = 400) -> tuple[list[dict], list
     return best_t1, best_t2
 
 
-def _get_card_theme(generation_label: str, special_card_label: str, use_standard: bool = False) -> dict:
-    if use_standard:
-        return CARD_STYLE_PRESETS["Standard"]
-    for key in (special_card_label, generation_label):
-        if key in CARD_STYLE_PRESETS:
-            return CARD_STYLE_PRESETS[key]
-    return CARD_STYLE_PRESETS["Standard"]
+def _get_card_theme(generation_label: str, use_base_card: bool = True) -> dict:
+    if use_base_card or not generation_label or generation_label not in CARD_STYLE_PRESETS:
+        return CARD_STYLE_PRESETS["card"]
+    return CARD_STYLE_PRESETS[generation_label]
 
 
 def _render_players_card_preview(
     players_list: list[dict],
     generation_label: str,
-    special_card_label: str,
-    use_standard: bool = False,
+    use_base_card: bool = True,
     cols_per_row: int = 5,
 ):
     if not players_list:
         st.info("Sélectionne des joueurs pour voir l'aperçu de leurs cartes avant la génération du match.")
         return
 
-    theme = _get_card_theme(generation_label, special_card_label, use_standard=use_standard)
-    if use_standard:
-        active_badge = "Standard"
-    else:
-        parts = [
-            b for b in [
-                generation_label if generation_label and generation_label != "Aucune" else "",
-                special_card_label if special_card_label and special_card_label != "Standard" else "",
-            ] if b
-        ]
-        active_badge = " • ".join(parts) or "Standard"
+    active_series = "card" if use_base_card else (generation_label if generation_label in ALLOWED_SERIES else "card")
+    theme = _get_card_theme(active_series, use_base_card=use_base_card)
 
     cols = st.columns(min(cols_per_row, len(players_list)))
     for idx, p in enumerate(players_list):
@@ -437,7 +390,7 @@ def _render_players_card_preview(
         )
         card_html = (
             f"<div class='ffl-preview-card' style='background:{theme['bg']};border:2px solid {theme['border']};'>"
-            f"<div style='font-size:9px;letter-spacing:0.04em;color:{theme['accent']};background:{theme['tag_bg']};display:inline-block;padding:1px 7px;border-radius:999px;margin-bottom:5px;'>{active_badge}</div>"
+            f"<div style='font-size:9px;letter-spacing:0.04em;color:{theme['accent']};background:{theme['tag_bg']};display:inline-block;padding:1px 7px;border-radius:999px;margin-bottom:5px;'>{active_series}</div>"
             f"{visual_block}"
             f"<div style='font-weight:800;font-size:13px;line-height:1.2;'>{p['Nom']}</div>"
             f"<div style='font-size:11px;font-weight:700;color:{theme['accent']};margin-top:3px;'>GEN {p.get('Note', '-')}</div>"
@@ -450,66 +403,57 @@ def _render_players_card_preview(
 
 def _render_card_selector_after_selection(
     prefix: str,
-    gen_choices: list[str],
-    special_choices: list[str],
-) -> tuple[bool, str, str]:
+    series_choices: list[str],
+) -> tuple[bool, str]:
     """
-    Bloc de sélection des cartes placé APRÈS la sélection des joueurs ou d'un match :
-    - Case à cocher pour utiliser les standards
-    - Bouton random génération
-    - Sélection manuelle génération / carte spéciale
-    Lit directement l'état des widgets Streamlit pour un aperçu instantané.
+    Sélecteur placé APRÈS le choix des joueurs ou du match :
+    - Case à cocher pour utiliser la série de base `card`
+    - Bouton Random parmi les cartes `fut-*`
+    - Sélection manuelle parmi `card` et `fut-*`
     """
-    w_std_key = f"{prefix}_w_std"
+    w_base_key = f"{prefix}_w_base_card"
     w_gen_key = f"{prefix}_w_gen"
-    w_sp_key = f"{prefix}_w_sp"
 
-    if w_std_key not in st.session_state:
-        st.session_state[w_std_key] = False
-    if w_gen_key not in st.session_state or st.session_state[w_gen_key] not in gen_choices:
-        st.session_state[w_gen_key] = gen_choices[0] if gen_choices else "Aucune"
-    if w_sp_key not in st.session_state or st.session_state[w_sp_key] not in special_choices:
-        st.session_state[w_sp_key] = special_choices[0] if special_choices else "Standard"
+    fut_only = [g for g in series_choices if g.startswith("fut-")]
 
-    st.markdown("#### 🃏 Choix des cartes / générations")
+    if w_base_key not in st.session_state:
+        st.session_state[w_base_key] = True
+    if w_gen_key not in st.session_state or st.session_state[w_gen_key] not in series_choices:
+        st.session_state[w_gen_key] = "card"
 
-    def _on_random_click(pool_gens: list[str]):
-        if pool_gens:
-            st.session_state[w_gen_key] = random.choice(pool_gens)
+    st.markdown("#### 🃏 Choix de la série de cartes (`card` en base ou `fut-*`)")
 
-    top_c1, top_c2, top_c3 = st.columns([1.4, 1.3, 2.3])
+    def _on_random_fut_click(pool_futs: list[str]):
+        if pool_futs:
+            st.session_state[w_base_key] = False
+            st.session_state[w_gen_key] = random.choice(pool_futs)
+
+    top_c1, top_c2, top_c3 = st.columns([1.5, 1.3, 2.2])
     with top_c1:
-        use_std = st.checkbox(
-            "Utiliser les cartes standards",
-            key=w_std_key,
+        use_base = st.checkbox(
+            "Utiliser la série de base (card)",
+            key=w_base_key,
         )
 
-    random_pool = [g for g in gen_choices if g and g != "Aucune"]
     with top_c2:
         st.button(
-            "🎲 Random génération",
-            disabled=bool(use_std) or not random_pool,
-            key=f"{prefix}_btn_random_gen",
-            on_click=_on_random_click,
-            args=(random_pool,),
+            "🎲 Random FUT",
+            disabled=not fut_only,
+            key=f"{prefix}_btn_random_fut",
+            on_click=_on_random_fut_click,
+            args=(fut_only,),
         )
 
     with top_c3:
         sel_g = st.selectbox(
-            "Génération (sélection manuelle) :",
-            options=gen_choices,
-            disabled=bool(use_std),
+            "Série (card ou fut-*) :",
+            options=series_choices,
+            disabled=bool(use_base),
             key=w_gen_key,
         )
 
-    sel_s = st.selectbox(
-        "Type / Carte spéciale (sélection manuelle) :",
-        options=special_choices,
-        disabled=bool(use_std),
-        key=w_sp_key,
-    )
-
-    return bool(use_std), str(sel_g), str(sel_s)
+    effective_series = "card" if bool(use_base) else str(sel_g)
+    return bool(use_base), effective_series
 
 
 def _render_field_composition(
@@ -523,14 +467,14 @@ def _render_field_composition(
     show_grid_for_slot: bool = False,
     min_height_px: int = 580,
     max_width_px: int = 1280,
-    generation_label: str = "",
-    special_card_label: str = "",
-    use_standard: bool = False,
+    generation_label: str = "card",
+    use_base_card: bool = True,
 ):
     info = cat_map.get(field_key, {})
     title = info.get("display_name") or os.path.splitext(field_key)[0]
     img_src = resolve_field_image_src(field_key, info.get("image_b64", ""), FIELDS_DIR)
-    theme = _get_card_theme(generation_label, special_card_label, use_standard=use_standard)
+    active_series = "card" if use_base_card else (generation_label if generation_label in ALLOWED_SERIES else "card")
+    theme = _get_card_theme(active_series, use_base_card=use_base_card)
 
     t1_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T1_")]
     t2_slots = [s[0] for s in DEFAULT_SLOTS if s[0].startswith("T2_")]
@@ -557,11 +501,7 @@ def _render_field_composition(
         scale = float(p_cfg.get("scale", def_scale))
         w_pct = float(card_size_pct) * scale
         is_active = active_slot is not None and slot_id == active_slot
-        has_custom_style = (not use_standard) and (
-            (generation_label and generation_label != "Aucune")
-            or (special_card_label and special_card_label != "Standard")
-        )
-        border_col = "#00f0ff" if is_active else (theme["border"] if has_custom_style else team_col)
+        border_col = "#00f0ff" if is_active else (theme["border"] if not use_base_card else team_col)
         z_idx = 25 if is_active else 10
         shadow_css = "0 0 16px rgba(0,240,255,0.75)" if is_active else "0 6px 14px rgba(0,0,0,0.45)"
 
@@ -569,17 +509,11 @@ def _render_field_composition(
         tag_bits = []
         if note_val != "":
             tag_bits.append(f"GEN {note_val}")
-        if not use_standard:
-            if generation_label and generation_label != "Aucune":
-                tag_bits.append(generation_label)
-            if special_card_label and special_card_label != "Standard":
-                tag_bits.append(special_card_label)
+        tag_bits.append(active_series)
 
         badge_html = (
             "<span style='font-size:9px;padding:1px 6px;border-radius:999px;"
             f"background:{theme['tag_bg']};margin-top:3px;'>{' • '.join(tag_bits)}</span>"
-            if tag_bits
-            else ""
         )
 
         photo_badge = (
@@ -724,21 +658,14 @@ fp_df = load_field_positions_df()
 gen_cfg_df = load_generations_config_df()
 cards_cfg_df = load_cards_config_df()
 
-gen_choices = (
-    ["Aucune"] + [str(g).strip() for g in gen_cfg_df["Génération"].tolist() if str(g).strip()]
-    if not gen_cfg_df.empty
-    else ["Aucune", "fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]
-)
-for g_def in ["fc-27", "fc-26", "fut-25", "fut-24", "fut-23", "fut-22", "fut-21", "fut-20", "card"]:
-    if g_def not in gen_choices:
-        gen_choices.append(g_def)
-
-special_choices = ["Standard", "TOTW", "Hero", "Icone", "Spéciale"]
-if not cards_cfg_df.empty and "Carte" in cards_cfg_df.columns:
-    for c_val in cards_cfg_df["Carte"].tolist():
-        cs = str(c_val).strip()
-        if cs and cs not in special_choices:
-            special_choices.append(cs)
+# Uniquement `card` (en base) et les séries `fut-*`
+series_choices = list(ALLOWED_SERIES)
+if not gen_cfg_df.empty and "Génération" in gen_cfg_df.columns:
+    for g_val in gen_cfg_df["Génération"].tolist():
+        gs = str(g_val).strip().lower()
+        if gs == "card" or gs.startswith("fut-"):
+            if gs not in series_choices:
+                series_choices.append(gs)
 
 _apply_local_font_theme(
     fonts_catalog=fonts_catalog,
@@ -931,10 +858,9 @@ with tab_match:
         })
 
     st.divider()
-    use_std_match, cur_gen_match, cur_sp_match = _render_card_selector_after_selection(
+    use_base_match, cur_series_match = _render_card_selector_after_selection(
         prefix="match",
-        gen_choices=gen_choices,
-        special_choices=special_choices,
+        series_choices=series_choices,
     )
 
     opt_c1, opt_c2 = st.columns([1.5, 1.5])
@@ -952,9 +878,8 @@ with tab_match:
     st.markdown("#### 👀 Aperçu des cartes sélectionnées avant génération du match")
     _render_players_card_preview(
         players_list=pool,
-        generation_label=cur_gen_match,
-        special_card_label=cur_sp_match,
-        use_standard=use_std_match,
+        generation_label=cur_series_match,
+        use_base_card=use_base_match,
         cols_per_row=5,
     )
 
@@ -999,9 +924,8 @@ with tab_match:
             pos_dict=m_pos,
             min_height_px=560,
             max_width_px=1200,
-            generation_label=cur_gen_match,
-            special_card_label=cur_sp_match,
-            use_standard=use_std_match,
+            generation_label=cur_series_match,
+            use_base_card=use_base_match,
         )
 
     if st.button("💾 Enregistrer ce match dans l'historique", key="btn_save_history"):
@@ -1074,12 +998,11 @@ with tab_states:
 # ONGLET 5 : CALIBRAGE, CARTES & POLICE
 # ==============================================================================
 with tab_calib:
-    st.subheader("📐 Calibrage Terrains, Cartes, Générations & Police")
+    st.subheader("📐 Calibrage Terrains, Séries (card / fut-*) & Police")
 
-    sub_t1, sub_t2, sub_t3, sub_t4 = st.tabs([
+    sub_t1, sub_t2, sub_t3 = st.tabs([
         "🏟️ Terrain & Positions 3D",
-        "🧬 Générations",
-        "🃏 Cartes Spéciales",
+        "🧬 Séries (card & fut-*)",
         "🔤 Police (/fonts) & Style Cartes",
     ])
 
@@ -1244,9 +1167,8 @@ with tab_calib:
                 show_grid_for_slot=True,
                 min_height_px=600,
                 max_width_px=1280,
-                generation_label=st.session_state.get("match_w_gen", "Aucune"),
-                special_card_label=st.session_state.get("match_w_sp", "Standard"),
-                use_standard=bool(st.session_state.get("match_w_std", False)),
+                generation_label=cur_series_match,
+                use_base_card=use_base_match,
             )
 
             save_c1, save_c2 = st.columns([1, 1])
@@ -1261,6 +1183,7 @@ with tab_calib:
                     st.rerun()
 
     with sub_t2:
+        st.caption("Séries autorisées : `card` (base) et `fut-20` à `fut-25`.")
         if st.button("📥 Importer depuis database_cartes_config.xlsx", key="btn_imp_gen_excel"):
             res = import_generations_config_excel(force_overwrite=False)
             if res.get("error"):
@@ -1269,20 +1192,18 @@ with tab_calib:
                 st.success(f"{res.get('imported', 0)} génération(s) importée(s).")
                 st.rerun()
 
-        edited_gen = st.data_editor(gen_cfg_df, num_rows="dynamic", width="stretch", key="gen_editor")
-        if st.button("💾 Sauvegarder générations", key="btn_save_gen"):
+        filtered_gen_df = (
+            gen_cfg_df[gen_cfg_df["Génération"].astype(str).str.lower().isin(ALLOWED_SERIES)]
+            if not gen_cfg_df.empty and "Génération" in gen_cfg_df.columns
+            else gen_cfg_df
+        )
+        edited_gen = st.data_editor(filtered_gen_df, num_rows="dynamic", width="stretch", key="gen_editor")
+        if st.button("💾 Sauvegarder séries", key="btn_save_gen"):
             save_generations_config_df(edited_gen)
-            st.success("Configuration des générations enregistrée.")
+            st.success("Configuration enregistrée.")
             st.rerun()
 
     with sub_t3:
-        edited_cards = st.data_editor(cards_cfg_df, num_rows="dynamic", width="stretch", key="cards_editor")
-        if st.button("💾 Sauvegarder cartes spéciales", key="btn_save_cards"):
-            save_cards_config_df(edited_cards)
-            st.success("Configuration des cartes enregistrée.")
-            st.rerun()
-
-    with sub_t4:
         st.caption(f"Par défaut : `{DEFAULT_FONT_FILENAME}`. Sélectionne une police du dossier `{FONTS_DIR}/` (.ttf, .otf, .woff, .woff2).")
         f_cols = st.columns(2)
         with f_cols[0]:
@@ -1347,10 +1268,9 @@ with tab_history:
         cand_t2 = _normalize_history_team_list(h_selected_row.get("Team2_JSON", ""), h_selected_row.get("T2_Joueurs", ""), players_df)
         cand_all_players = cand_t1 + cand_t2
 
-        h_use_std, h_gen, h_sp = _render_card_selector_after_selection(
+        h_use_base, h_series = _render_card_selector_after_selection(
             prefix="hist",
-            gen_choices=gen_choices,
-            special_choices=special_choices,
+            series_choices=series_choices,
         )
 
         hc_f, hc_p = st.columns([1.5, 1.5])
@@ -1367,30 +1287,27 @@ with tab_history:
         st.markdown("#### 👀 Aperçu des cartes avant régénération du match")
         _render_players_card_preview(
             players_list=cand_all_players,
-            generation_label=h_gen,
-            special_card_label=h_sp,
-            use_standard=h_use_std,
+            generation_label=h_series,
+            use_base_card=h_use_base,
             cols_per_row=5,
         )
 
-        def _cb_regen_history_here(m_idx: int, f_key: str, u_std: bool, u_gen: str, u_sp: str):
+        def _cb_regen_history_here(m_idx: int, f_key: str, u_base: bool, u_series: str):
             st.session_state["hist_active_preview_idx"] = m_idx
             st.session_state["hist_active_field"] = f_key
-            st.session_state["hist_rendered_std"] = u_std
-            st.session_state["hist_rendered_gen"] = u_gen
-            st.session_state["hist_rendered_sp"] = u_sp
+            st.session_state["hist_rendered_base"] = u_base
+            st.session_state["hist_rendered_series"] = u_series
             st.session_state["hist_show_rendered_field"] = True
 
-        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_std: bool, u_gen: str, u_sp: str):
+        def _cb_send_history_to_match(t1_list: list[dict], t2_list: list[dict], all_p: list[dict], valid_names: list[str], u_base: bool, u_series: str):
             merged_names = [p["Nom"] for p in all_p if p["Nom"] in valid_names]
             st.session_state["selected_players_list"] = merged_names
             for pname in valid_names:
                 st.session_state[f"pchk_{pname}"] = pname in merged_names
             st.session_state["team1_comp"] = t1_list
             st.session_state["team2_comp"] = t2_list
-            st.session_state["match_w_std"] = u_std
-            st.session_state["match_w_gen"] = u_gen
-            st.session_state["match_w_sp"] = u_sp
+            st.session_state["match_w_base_card"] = u_base
+            st.session_state["match_w_gen"] = u_series
             st.session_state["hist_loaded_notice"] = True
 
         r_cols = st.columns([1.4, 1.5, 2.1])
@@ -1400,7 +1317,7 @@ with tab_history:
                 type="primary",
                 key="btn_hist_regen_apply",
                 on_click=_cb_regen_history_here,
-                args=(sel_hist_idx, regen_field, h_use_std, h_gen, h_sp),
+                args=(sel_hist_idx, regen_field, h_use_base, h_series),
             )
 
         with r_cols[1]:
@@ -1408,11 +1325,11 @@ with tab_history:
                 "📤 Charger dans Composition & Match",
                 key="btn_hist_to_match",
                 on_click=_cb_send_history_to_match,
-                args=(cand_t1, cand_t2, cand_all_players, player_names, h_use_std, h_gen, h_sp),
+                args=(cand_t1, cand_t2, cand_all_players, player_names, h_use_base, h_series),
             )
 
         if st.session_state.pop("hist_loaded_notice", False):
-            st.success("Match et choix de cartes chargés dans Composition & Match.")
+            st.success("Match et choix de série chargés dans Composition & Match.")
 
         if st.session_state.get("hist_show_rendered_field"):
             active_h_idx = st.session_state.get("hist_active_preview_idx", sel_hist_idx)
@@ -1439,7 +1356,6 @@ with tab_history:
                     pos_dict=h_pos,
                     min_height_px=560,
                     max_width_px=1200,
-                    generation_label=st.session_state.get("hist_rendered_gen", h_gen),
-                    special_card_label=st.session_state.get("hist_rendered_sp", h_sp),
-                    use_standard=bool(st.session_state.get("hist_rendered_std", h_use_std)),
+                    generation_label=st.session_state.get("hist_rendered_series", h_series),
+                    use_base_card=bool(st.session_state.get("hist_rendered_base", h_use_base)),
                 )
