@@ -83,6 +83,27 @@ def push_db_to_github():
         pass
 
 
+def resolve_field_image_src(file_key: str, image_b64: str = "", fields_dir: str = "terrains") -> str:
+    """Retourne un data URI base64 exploitable dans une balise <img src="...">."""
+    if image_b64:
+        b64_clean = image_b64.strip()
+        if b64_clean.startswith("data:image"):
+            return b64_clean
+        ext = os.path.splitext(str(file_key))[1].lower()
+        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        return f"data:{mime};base64,{b64_clean}"
+
+    local_path = os.path.join(fields_dir, str(file_key))
+    if os.path.exists(local_path):
+        ext = os.path.splitext(local_path)[1].lower()
+        mime = "image/jpeg" if ext in (".jpg", ".jpeg") else "image/png"
+        with open(local_path, "rb") as f:
+            encoded = base64.b64encode(f.read()).decode("utf-8")
+        return f"data:{mime};base64,{encoded}"
+
+    return ""
+
+
 def _seed_default_injuries_states(conn: sqlite3.Connection):
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM injuries_states")
@@ -433,7 +454,7 @@ def load_fields_catalog_df() -> pd.DataFrame:
 
 
 def upsert_field_catalog_item(file_key: str, display_name: str = None, image_bytes: bytes = None):
-    """Ajoute ou met à jour un terrain en BDD (nom d'affichage et/ou image PNG/JPG encodée)."""
+    """Ajoute ou met à jour un terrain en BDD (nom d'affichage et/ou image encodée)."""
     key = str(file_key).strip()
     if not key:
         return
