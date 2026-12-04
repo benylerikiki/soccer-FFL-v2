@@ -12,10 +12,21 @@ except Exception:
 
 DB_PATH = "soccer_ffl.db"
 
-PLAYERS_EXCEL_PATH = "database_joueurs.xlsx"
-JOKERS_EXCEL_PATH = "database_jokers.xlsx"
-CARDS_CONFIG_EXCEL_PATH = "database_cartes_config.xlsx"
-HISTORY_EXCEL_PATH = "historique_matchs.xlsx"
+PLAYERS_EXCEL_CANDIDATES = [
+    "database_joueurs_v2.a.xlsx",
+    "database_joueurs_v2.xlsx",
+    "database_joueurs.xlsx",
+]
+JOKERS_EXCEL_CANDIDATES = [
+    "database_jokers.xlsx",
+]
+CARDS_CONFIG_EXCEL_CANDIDATES = [
+    "database_cartes_config.xlsx",
+]
+HISTORY_EXCEL_CANDIDATES = [
+    "database_historique.xlsx",
+    "historique_matchs.xlsx",
+]
 
 DEFAULT_PHOTO_SIZE_PCT = 82.0
 DEFAULT_PHOTO_X_PCT = 50.0
@@ -31,6 +42,13 @@ JOKERS_REQUIRED_COLS = [
     ("Collectif", "INTEGER", "5"),
     ("Photo", "TEXT", "''"),
 ]
+
+
+def _first_existing_path(candidates: list[str]) -> str | None:
+    for p in candidates:
+        if os.path.exists(p):
+            return p
+    return None
 
 
 def text_to_score(val) -> int:
@@ -199,10 +217,27 @@ def _seed_default_injuries_states(conn: sqlite3.Connection):
 def _import_players_excel_if_empty(conn: sqlite3.Connection):
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM players")
-    if c.fetchone()[0] > 0 or not os.path.exists(PLAYERS_EXCEL_PATH):
+    if c.fetchone()[0] > 0:
         return
+    excel_path = _first_existing_path(PLAYERS_EXCEL_CANDIDATES)
+    if not excel_path:
+        return
+
+    # Récupère les photos éventuelles depuis database_joueurs_v2.xlsx si le fichier choisi n'a pas de colonne Photo
+    photo_by_name = {}
+    if os.path.exists("database_joueurs_v2.xlsx"):
+        try:
+            df_p2 = pd.read_excel("database_joueurs_v2.xlsx")
+            for _, r2 in df_p2.iterrows():
+                n2 = str(r2.get("Nom du Joueur", "")).strip()
+                ph2 = str(r2.get("Photo", "") if pd.notna(r2.get("Photo", "")) else "").strip()
+                if n2 and ph2:
+                    photo_by_name[n2] = ph2
+        except Exception:
+            pass
+
     try:
-        df = pd.read_excel(PLAYERS_EXCEL_PATH)
+        df = pd.read_excel(excel_path)
         if df.empty:
             return
         rows = []
@@ -210,6 +245,8 @@ def _import_players_excel_if_empty(conn: sqlite3.Connection):
             nom = str(r.get("Nom du Joueur", "")).strip()
             if not nom:
                 continue
+            raw_photo = str(r.get("Photo", "") if pd.notna(r.get("Photo", "")) else "").strip()
+            photo_val = raw_photo or photo_by_name.get(nom, "")
             rows.append((
                 nom,
                 text_to_score(r.get("Attaque", 5)),
@@ -217,7 +254,7 @@ def _import_players_excel_if_empty(conn: sqlite3.Connection):
                 text_to_score(r.get("Gardien", 1)),
                 text_to_score(r.get("Collectif", 5)),
                 str(r.get("Surnoms", "") if pd.notna(r.get("Surnoms", "")) else ""),
-                str(r.get("Photo", "") if pd.notna(r.get("Photo", "")) else ""),
+                photo_val,
             ))
         if rows:
             c.executemany(
@@ -237,10 +274,13 @@ def _import_jokers_excel_if_empty(conn: sqlite3.Connection):
     _ensure_jokers_schema(conn)
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM jokers")
-    if c.fetchone()[0] > 0 or not os.path.exists(JOKERS_EXCEL_PATH):
+    if c.fetchone()[0] > 0:
+        return
+    excel_path = _first_existing_path(JOKERS_EXCEL_CANDIDATES)
+    if not excel_path:
         return
     try:
-        df = pd.read_excel(JOKERS_EXCEL_PATH)
+        df = pd.read_excel(excel_path)
         if df.empty:
             return
         rows = []
@@ -280,13 +320,17 @@ def _import_jokers_excel_if_empty(conn: sqlite3.Connection):
 def _import_history_excel_if_empty(conn: sqlite3.Connection):
     c = conn.cursor()
     c.execute("SELECT COUNT(*) FROM history")
-    if c.fetchone()[0] > 0 or not os.path.exists(HISTORY_EXCEL_PATH):
+    if c.fetchone()[0] > 0:
+        return
+    excel_path = _first_existing_path(HISTORY_EXCEL_CANDIDATES)
+    if not excel_path:
         return
     try:
-        df = pd.read_excel(HISTORY_EXCEL_PATH)
+        df = pd.read_excel(excel_path)
         if df.empty:
             return
         for idx, r in df.iterrows():
+            mid = r.get("ID Match", r.get("Match_ID", f"Hist_{idx}"))
             c.execute(
                 """
                 INSERT INTO history
@@ -295,20 +339,20 @@ def _import_history_excel_if_empty(conn: sqlite3.Connection):
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    str(r.get("Match_ID", f"Hist_{idx}")),
-                    str(r.get("Date", "")),
-                    str(r.get("T1_Joueurs", "")),
-                    int(r.get("T1_Att", 0) or 0),
-                    int(r.get("T1_Def", 0) or 0),
-                    int(r.get("T1_Gk", 0) or 0),
-                    int(r.get("T1_Col", 0) or 0),
-                    str(r.get("T2_Joueurs", "")),
-                    int(r.get("T2_Att", 0) or 0),
-                    int(r.get("T2_Def", 0) or 0),
-                    int(r.get("T2_Gk", 0) or 0),
-                    int(r.get("T2_Col", 0) or 0),
-                    str(r.get("Team1_JSON", "[]")),
-                    str(r.get("Team2_JSON", "[]")),
+                    str(mid if pd.notna(mid) else f"Hist_{idx}"),
+                    str(r.get("Date", "") if pd.notna(r.get("Date", "")) else ""),
+                    str(r.get("T1_Joueurs", "") if pd.notna(r.get("T1_Joueurs", "")) else ""),
+                    int(pd.to_numeric(r.get("T1_Att", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T1_Def", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T1_Gk", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T1_Col", 0), errors="coerce") or 0),
+                    str(r.get("T2_Joueurs", "") if pd.notna(r.get("T2_Joueurs", "")) else ""),
+                    int(pd.to_numeric(r.get("T2_Att", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T2_Def", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T2_Gk", 0), errors="coerce") or 0),
+                    int(pd.to_numeric(r.get("T2_Col", 0), errors="coerce") or 0),
+                    str(r.get("Team1_JSON", "[]") if pd.notna(r.get("Team1_JSON", "[]")) else "[]"),
+                    str(r.get("Team2_JSON", "[]") if pd.notna(r.get("Team2_JSON", "[]")) else "[]"),
                 ),
             )
         conn.commit()
@@ -318,8 +362,9 @@ def _import_history_excel_if_empty(conn: sqlite3.Connection):
 
 def import_generations_config_excel(force_overwrite: bool = False) -> dict:
     """Importe les réglages par génération depuis `database_cartes_config.xlsx`."""
+    excel_path = _first_existing_path(CARDS_CONFIG_EXCEL_CANDIDATES)
     result = {
-        "exists": os.path.exists(CARDS_CONFIG_EXCEL_PATH),
+        "exists": excel_path is not None,
         "columns": [],
         "imported": 0,
         "error": None,
@@ -328,7 +373,7 @@ def import_generations_config_excel(force_overwrite: bool = False) -> dict:
         return result
 
     try:
-        df = pd.read_excel(CARDS_CONFIG_EXCEL_PATH)
+        df = pd.read_excel(excel_path)
         result["columns"] = list(df.columns)
         if df.empty:
             return result
@@ -477,7 +522,7 @@ def init_database():
     _import_history_excel_if_empty(conn)
 
     c.execute("SELECT COUNT(*) FROM generation_config")
-    if c.fetchone()[0] == 0 and os.path.exists(CARDS_CONFIG_EXCEL_PATH):
+    if c.fetchone()[0] == 0 and _first_existing_path(CARDS_CONFIG_EXCEL_CANDIDATES):
         conn.close()
         import_generations_config_excel(force_overwrite=False)
         return
